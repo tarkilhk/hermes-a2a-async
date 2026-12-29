@@ -1,5 +1,5 @@
 # ruff: noqa: N999 -- Hermes loads the repository slug as a plugin package.
-"""Async reports for one operator-configured A2A peer."""
+"""Async reports for operator-configured A2A peers."""
 
 import logging
 import re
@@ -44,26 +44,38 @@ def setup(ctx: SetupContext):
     runtime.wake()
 
 
-def settings(services):
-    def name(key):
-        value = services.settings.get(key)
-        if isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}", value):
-            return value
-        return None
+_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}")
 
-    return name("agent"), name("route")
+
+def peer_routes(peers):
+    """Require one distinct, signed webhook per named native A2A peer."""
+    if not isinstance(peers, list):
+        raise ValueError("Set Async peers to a list of agent and route pairs.")
+    routes = {}
+    agents = {}
+    for index, peer in enumerate(peers, 1):
+        if (
+            not isinstance(peer, dict)
+            or set(peer) != {"agent", "route"}
+            or not all(isinstance(v, str) and _NAME.fullmatch(v) for v in peer.values())
+        ):
+            raise ValueError(f"Async peer {index} needs exactly an agent name and a route name.")
+        agent, route = peer["agent"], peer["route"]
+        if agent in routes or route in agents:
+            raise ValueError(f"Async peer {index} repeats an agent or webhook route.")
+        routes[agent] = route
+        agents[route] = agent
+    return routes, agents
 
 
 @plugin.tool
 def delegate_async(
-    ctx: ToolCall, agent: str, task: str = "", follow_up_to: str = "", retry_id: str = ""
+    ctx: ToolCall, agent: str = "", task: str = "", follow_up_to: str = "", retry_id: str = ""
 ) -> dict:
-    """Delegate a read-only task to the configured async A2A agent. Report acceptance and wait
-    for an automatic result in this chat. Supply follow_up_to for a delivered request.
-    For an uncertain send, supply only agent and retry_id to resend the original request."""
-    allowed, route = settings(ctx.services)
-    if not route or agent != allowed:
-        return {"error": "Use the configured async agent and signed result route."}
+    """Call without arguments to list async agents. Provide agent and task to delegate
+    read-only work. Report acceptance and wait for an automatic result in this chat.
+    Use the same agent for a follow_up_to on a delivered request or a retry_id on
+    an uncertain send. Omit task when retrying."""
     runtime = _active.get(ctx.services.profile_home)
     if (
         not runtime
@@ -75,6 +87,12 @@ def delegate_async(
     ):
         return {"error": "Requires a gateway-owned local conversation in the default profile."}
     try:
+        routes, _ = peer_routes(ctx.services.settings.get("peers", []))
+        if not any((agent, task, follow_up_to, retry_id)):
+            return {"agents": list(routes)}
+        if not isinstance(agent, str) or agent not in routes:
+            return {"error": "Choose a configured async agent.", "agents": list(routes)}
+        route = routes[agent]
         key, message = runtime.ledger.prepare(
             agent, route, ctx.session_id, task, follow_up_to, retry_id
         )
@@ -104,16 +122,28 @@ def delegate_async(
 @plugin.on(gateway.before_dispatch)
 def on_report(ctx: HookContext, event: Inbound):
     source = event.source_view
-    agent, route = settings(ctx.services)
-    if (
-        not route
-        or source.get("platform") != "webhook"
-        or source.get("user_id") != f"webhook:{route}"
-    ):
+    if source.get("platform") != "webhook":
+        return None
+    user = source.get("user_id")
+    if not isinstance(user, str) or not user.startswith("webhook:"):
+        return None
+    route = user.removeprefix("webhook:")
+    peers = ctx.services.settings.get("peers", [])
+    try:
+        _, agents = peer_routes(peers)
+    except ValueError as exc:
+        # Keep listed callbacks out of ordinary chats even if the list is ambiguous.
+        if isinstance(peers, list) and any(
+            isinstance(peer, dict) and peer.get("route") == route for peer in peers
+        ):
+            log.warning("Ignoring async report: %s", exc)
+            return Skip()
+        return None
+    if route not in agents:
         return None
     try:
         runtime = _active[ctx.services.profile_home]
-        if key := runtime.ledger.receive(agent, route, event.text):
+        if key := runtime.ledger.receive(agents[route], route, event.text):
             runtime.wake(key)
     except Exception as exc:  # noqa: BLE001 -- never pass a failed callback to a new chat.
         log.warning("Could not accept async report (%s)", type(exc).__name__)

@@ -26,7 +26,12 @@ class AsyncTests(unittest.TestCase):
             data_dir=self.home,
             profile="default",
             process_role="gateway",
-            settings={"agent": "researcher", "route": "results"},
+            settings={
+                "peers": [
+                    {"agent": "researcher", "route": "results"},
+                    {"agent": "reviewer", "route": "reviews"},
+                ]
+            },
             tools=MagicMock(),
         )
         self.ctx = SimpleNamespace(
@@ -43,7 +48,7 @@ class AsyncTests(unittest.TestCase):
         self.db = plugin._active[self.home].ledger
         self.call = services.tools.call
         self.call.side_effect = lambda name, args: (
-            f"[researcher · context {args['context_id']} · working]\nOK"
+            f"[{args['agent']} · context {args['context_id']} · working]\nOK"
         )
 
     def tearDown(self):
@@ -53,7 +58,7 @@ class AsyncTests(unittest.TestCase):
     def ask(self, task="check", **kw):
         return plugin.delegate_async(self.ctx, "researcher", task, **kw)
 
-    def event(self, key, **updates):
+    def event(self, key, route="results", **updates):
         report = {
             "context_id": key,
             "outcome": "completed",
@@ -63,8 +68,83 @@ class AsyncTests(unittest.TestCase):
         report.update(updates)
         return SimpleNamespace(
             text=json.dumps(report),
-            source_view={"platform": "webhook", "user_id": "webhook:results"},
+            source_view={"platform": "webhook", "user_id": f"webhook:{route}"},
         )
+
+    def test_discovery_and_removal(self):
+        self.assertEqual(plugin.delegate_async(self.ctx), {"agents": ["researcher", "reviewer"]})
+        self.ctx.services.settings["peers"].pop(0)
+        self.assertEqual(plugin.delegate_async(self.ctx), {"agents": ["reviewer"]})
+        self.assertIn("error", self.ask())
+        self.ctx.services.settings.clear()
+        self.assertEqual(plugin.delegate_async(self.ctx), {"agents": []})
+        self.assertIn("error", self.ask())
+        self.call.assert_not_called()
+
+    def test_invalid_configuration_blocks_dispatch(self):
+        for peers in (
+            None,
+            "researcher",
+            {},
+            [None],
+            [{"agent": "a"}],
+            [{"agent": "a", "route": "r", "other": 1}],
+            [{"agent": "a", "route": "bad/path"}],
+            [{"agent": "https://example.org", "route": "results"}],
+            [{"agent": 1, "route": "results"}],
+        ):
+            with self.subTest(peers=peers):
+                self.ctx.services.settings["peers"] = peers
+                self.assertIn("error", plugin.delegate_async(self.ctx))
+        self.call.assert_not_called()
+
+    def test_ambiguous_bindings_do_not_send_or_admit_reports(self):
+        key = self.ask()["request_id"]
+        for duplicate in (
+            {"agent": "other", "route": "results"},
+            {"agent": "researcher", "route": "other"},
+        ):
+            with self.subTest(duplicate=duplicate):
+                self.ctx.services.settings["peers"].append(duplicate)
+                self.assertIn("error", self.ask())
+                self.assertIsInstance(plugin.on_report(self.ctx, self.event(key)), plugin.Skip)
+                self.assertIsNone(plugin.on_report(self.ctx, self.event(key, "unrelated")))
+                self.ctx.services.settings["peers"].pop()
+        self.call.assert_called_once()
+        self.assertFalse(self.db.pending())
+
+    def test_two_peers_return_out_of_order_to_their_own_chats(self):
+        first = self.ask()["request_id"]
+        self.ctx.session_id = "B"
+        result = plugin.delegate_async(self.ctx, "reviewer", "Review")
+        self.assertEqual(result["status"], "accepted")
+        second = result["request_id"]
+        self.assertEqual(
+            [c.args[1]["agent"] for c in self.call.call_args_list],
+            ["researcher", "reviewer"],
+        )
+        for wrong in [self.event(first, "reviews"), self.event(second, "results")]:
+            self.assertIsInstance(plugin.on_report(self.ctx, wrong), plugin.Skip)
+        self.assertFalse(self.db.pending())
+        self.ctx.services.settings["peers"].reverse()
+        for event in [
+            self.event(second, "reviews"),
+            self.event(first),
+            self.event(second, "reviews"),
+        ]:
+            self.assertIsInstance(plugin.on_report(self.ctx, event), plugin.Skip)
+        self.assertEqual(len(self.spawned), 2)
+        saved = plugin.Ledger(self.home).pending()
+        self.assertEqual(
+            [(r["id"], r["agent"], r["session"]) for r in saved],
+            [(first, "researcher", "A"), (second, "reviewer", "B")],
+        )
+
+    def test_reassigned_route_cannot_claim_another_agents_report(self):
+        key = self.ask()["request_id"]
+        self.ctx.services.settings["peers"] = [{"agent": "reviewer", "route": "results"}]
+        self.assertIsInstance(plugin.on_report(self.ctx, self.event(key)), plugin.Skip)
+        self.assertFalse(self.db.pending())
 
     def test_retry_reuses_request_without_allowing_changes(self):
         self.call.side_effect = TimeoutError()
@@ -76,6 +156,7 @@ class AsyncTests(unittest.TestCase):
         self.ctx.session_id = "B"
         self.assertIn("error", self.ask("", retry_id=key))
         self.ctx.session_id = "A"
+        self.assertIn("error", plugin.delegate_async(self.ctx, "reviewer", retry_id=key))
         self.ask("", retry_id=key)
         self.assertEqual(first, self.call.call_args)
         self.assertEqual(self.call.call_count, 2)
@@ -106,7 +187,7 @@ class AsyncTests(unittest.TestCase):
     def test_report_can_arrive_before_send_returns(self):
         def early(name, args):
             plugin.on_report(self.ctx, self.event(args["context_id"]))
-            return f"[researcher · context {args['context_id']} · working]\nOK"
+            return f"[{args['agent']} · context {args['context_id']} · working]\nOK"
 
         self.call.side_effect = early
         key = self.ask()["request_id"]
@@ -126,6 +207,11 @@ class AsyncTests(unittest.TestCase):
         self.ctx.session_id = "B"
         self.assertIn("error", self.ask(follow_up_to=key))
         self.ctx.session_id = "A"
+        self.assertIn(
+            "error",
+            plugin.delegate_async(self.ctx, "reviewer", "host A", follow_up_to=key),
+        )
+        self.call.assert_called_once()
         result = self.ask("host A", follow_up_to=key)
         self.assertNotEqual(result["request_id"], key)
         self.assertEqual(
@@ -157,7 +243,13 @@ class AsyncTests(unittest.TestCase):
         )
         ref = {"session_id": "A", "profile_id": str(self.home)}
         receipt = {"ref": ref, "admission_id": "saved", "status": "queued"}
-        rpc.side_effect = [{"session_id": "B"}, ref, dict(receipt, ref={}), ref, receipt]
+        rpc.side_effect = [
+            {"session_id": "B"},
+            ref,
+            dict(receipt, ref={}),
+            ref,
+            receipt,
+        ]
         with self.assertRaises(delivery.UnreachableSession):
             delivery.submit(self.home, row)
         self.assertEqual(rpc.call_count, 1)

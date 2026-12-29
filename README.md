@@ -8,13 +8,28 @@ The plugin adds one tool, `delegate_async`. It uses the built-in Hermes A2A clie
 
 ## Install
 
-Use a Hermes build with the Python SDK, native A2A tools and a local session gateway. This release targets the default profile and one configured peer. The gateway must be running with `hermes` on its PATH. The plugin uses the WebSocket client shipped with Hermes.
+Use a Hermes build with the Python SDK, native A2A tools and a local session gateway. The default profile can delegate to multiple peers. Each request targets one peer. The gateway must be running with `hermes` on its PATH. The plugin uses the WebSocket client shipped with Hermes.
 
 ```sh
 hermes plugins install tarkilhk/hermes-a2a-async --enable
 ```
 
-Merge these entries into the profile's existing config. Replace the sample URL. Supply two different secrets through the profile's environment. Set the peer's fixed result destination to the private HTTPS URL for `/webhooks/research-result`. The example binds the webhook listener to loopback for use behind a private proxy or tunnel.
+## Configure peers
+
+In Hermes Desktop, open the plugin settings for the default profile. Paste a JSON list into **Async peers** and select **Save settings**. Keep just the entries you need.
+
+```json
+[
+  {"agent": "researcher", "route": "research-result"},
+  {"agent": "reviewer", "route": "review-result"}
+]
+```
+
+Each `agent` must match a native `a2a_agents` name and each `route` must match a dedicated signed webhook. Names are case-sensitive, start with a letter or digit and allow up to 64 ASCII letters, digits, dots, underscores and hyphens. Duplicate agents or routes invalidate the list. An empty list disables new delegations.
+
+**Upgrading from 0.1.0** — The `peers` list replaces the individual `agent` and `route` settings. Drain pending work and disable incoming routes before updating. Enter your existing pair as one list entry before re-enabling the route. The peer protocol is unchanged.
+
+The plugin settings only link names. Configure the native peers and webhooks separately. The complete example below includes the same list in YAML. Merge it into your profile, replace the sample URLs and supply a different bearer token and signing secret for each peer through the gateway environment. Set each peer's fixed result destination to its own `/webhooks/<route>` URL behind a private proxy or tunnel.
 
 ```yaml
 plugins:
@@ -22,8 +37,11 @@ plugins:
   entries:
     hermes-a2a-async:
       settings:
-        agent: researcher
-        route: research-result
+        peers:
+          - agent: researcher
+            route: research-result
+          - agent: reviewer
+            route: review-result
 
 a2a_agents:
   researcher:
@@ -31,6 +49,12 @@ a2a_agents:
     auth:
       type: bearer
       token: "${RESEARCHER_A2A_TOKEN}"
+    timeout: 10
+  reviewer:
+    url: https://reviewer.example.org
+    auth:
+      type: bearer
+      token: "${REVIEWER_A2A_TOKEN}"
     timeout: 10
 
 platforms:
@@ -46,20 +70,28 @@ platforms:
           prompt: "{__raw__}"
           toolsets: []
           deliver: log
+        review-result:
+          signature: generic
+          secret: "${REVIEWER_RESULT_SECRET}"
+          prompt: "{__raw__}"
+          toolsets: []
+          deliver: log
 ```
 
-Enable both `a2a` and `hermes-a2a-async` in the toolsets available to your local chat. Preserve the rest of your tool selection. Restart the gateway after setup. Confirm the webhook listener is enabled, the secrets resolve, and the dedicated route is consumed by the plugin before sending sensitive work. Keep the payload template exactly as shown. Disable the route before unloading the plugin, after draining pending work. Without the hook, Hermes can treat a webhook as an ordinary new conversation.
+Enable both `a2a` and `hermes-a2a-async` in the toolsets available to your local chat. Preserve the rest of your tool selection. Restart the gateway after setup. Confirm the webhook listener is enabled, the secrets resolve, and each dedicated route is consumed by the plugin before sending sensitive work. Keep the payload template exactly as shown. Drain outstanding work and disable the corresponding webhook before removing a peer, changing its route or unloading the plugin. Without the hook, Hermes can treat a webhook as an ordinary new conversation.
 
 ## Try it
 
+Call `delegate_async()` without arguments in a gateway-owned local chat to list configured async agents. This reads settings and sends no requests. Choose one agent per task.
+
 > Use delegate_async with researcher to find out why the nightly backup failed. Just investigate.
 
-The tool returns a `request_id` and a status. An accepted task is still running. For an uncertain send, pass only the same `agent` and `retry_id` set to that request ID. The plugin resends the original request under the same ID. If the peer rejected the request, fix the cause first. After delivery, pass the previous ID as `follow_up_to` with a new task to continue the investigation.
+A delegation returns a `request_id` and a status. An accepted task is still running. For an uncertain send, pass only the same `agent` and `retry_id` set to that request ID. The plugin resends the original request under the same ID. If the peer rejected the request, fix the cause first. After delivery, use the same agent in the same chat and pass the previous ID as `follow_up_to` with a new task to continue the investigation.
 
 ## Trust and recovery
 
-- Use a trusted, read-only peer. The peer enforces its own permissions. The plugin restricts its tool to the configured name. Enabling the native A2A toolset also exposes Hermes's own tools separately.
-- The native A2A client sends the task and handles peer authentication, redaction and history. Hermes authenticates callbacks. Never configure an unsigned route. The plugin checks the webhook source, route, report schema and saved request. It treats the first valid result as final.
+- Use trusted, read-only peers. Each peer enforces its own permissions. The plugin restricts its tool to the configured names. Enabling the native A2A toolset also exposes Hermes's own tools separately.
+- The native A2A client sends the task and handles peer authentication, redaction and history. Hermes authenticates callbacks. Never configure an unsigned route. The plugin checks the webhook source, route, report schema and saved request. A result must match both the saved agent and its original route. The first valid result is final.
 - The plugin stores routing records in its profile data directory in SQLite. Uncertain requests retain their body for retries. Pending and undeliverable reports retain their contents. Delivered reports keep identifying metadata for follow-ups and duplicate suppression. Hermes also keeps the chat transcript.
 - Delivery runs in an SDK background task. It invokes `hermes gateway attach --json` as the gateway user for a single-use local operator ticket. This is privileged access. The plugin checks the profile and loopback address, resumes only the saved session and submits a queued automatic turn with a stable ID. It never sends the ticket or session ID to the peer.
 - A restart retries saved reports. A missing session leaves the result undeliverable. There is no automatic resend of outbound tasks on startup. Hermes only permits nested A2A calls during an authorized tool invocation. Keep a copy of the result at the peer for redelivery if its webhook was misconfigured or the plugin was unavailable.
