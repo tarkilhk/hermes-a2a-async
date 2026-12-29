@@ -16,70 +16,25 @@ hermes plugins install tarkilhk/hermes-a2a-async --enable
 
 ## Configure peers
 
-Open **Settings → Plugins → A2A Async** on the connection that runs your default profile.
+In Hermes Desktop, use **Install from Git** with `https://github.com/tarkilhk/hermes-a2a-async`. Install or update both the **Agent** and **Desktop UI** components. Enable the plugin and the built-in A2A plugin on the default profile.
 
-1. Click **+ Add agent** and enter the name of a native A2A agent.
-2. Check the suggested webhook route. For example, `researcher` suggests `researcher-result`. Edit the route to match your webhook.
-3. Add any other agents, then click **Save changes**. You can edit or remove rows and discard unsaved changes.
+Each peer needs its own bearer token and a different webhook signing secret. Provision them on the peer and in the Hermes gateway environment. For an agent named `researcher`, the suggested variable names are `RESEARCHER_A2A_BEARER` and `RESEARCHER_A2A_SIGNING_SECRET`. Restart the gateway if needed to load new environment variables.
 
-The form uses the existing `peers` list. Version 0.2.0 entries appear automatically. Hermes also exposes the raw list on the **Agent settings** subpage.
+Open **Settings → Plugins → A2A Async** on the default profile.
 
-The editor ships with the plugin as its **Desktop UI** component. If you only see the raw field after updating a remote agent, use **Install from Git** with `https://github.com/tarkilhk/hermes-a2a-async` and select **Desktop UI**. Enable it and open the main **A2A Async** page.
+1. Choose **+ Add agent** or complete an existing name and route.
+2. Enter the **Agent name** and **A2A agent URL**. Use the origin Hermes can reach, such as `https://agent.example.org`, without a path or trailing slash.
+3. Check the **Webhook callback URL**. Keep the suggested path (for example, `/webhooks/researcher-result`) when the remote agent already has its destination. You can also enter the full address that agent calls, such as `https://gateway.example.org/webhooks/researcher-result`. Only the path determines the Hermes route. The full URL is recorded with the peer for reference. Configure the matching destination on the remote agent separately. A task never supplies a callback destination or signing key.
+4. Expand **Credential variables** to change the suggested names. Enter environment variable names only. The editor checks that the references resolve and keeps secret values out of Desktop and the saved settings.
+5. Click **Save changes**. Restart the gateway to apply changes. Verify a signed test report reaches the initiating chat before sending sensitive work.
 
-Each `agent` must match a native `a2a_agents` name and each `route` must match a dedicated signed webhook. Names are case-sensitive, start with a letter or digit and allow up to 64 ASCII letters, digits, dots, underscores and hyphens. Duplicate agents or routes invalidate the list. An empty list disables new delegations.
+The editor accepts HTTPS and loopback HTTP. Each agent needs a unique name and route. Names are case-sensitive and allow 1–64 ASCII letters, digits, dots, underscores and hyphens, starting with a letter or digit.
 
-**Upgrading from 0.1.0** — The `peers` list replaces the individual `agent` and `route` settings. Drain pending work and disable incoming routes before updating. Add your existing pair in the form before re-enabling the route. The peer protocol is unchanged.
+### What changes on save
 
-The plugin settings only link names. Configure the native peers and webhooks separately. The example below shows two agents and their corresponding settings in YAML. Merge it into your profile, replace the sample URLs and supply a different bearer token and signing secret for each peer through the gateway environment. Set each peer's fixed result destination to its own `/webhooks/<route>` URL behind a private proxy or tunnel.
+The plugin uses the authenticated Hermes dashboard API and the file-backed default profile. One locked update writes the native A2A peers, dedicated signed webhook routes and plugin mappings. It adds `a2a` and `hermes-a2a-async` to the local chat toolsets and enables the webhook listener. A new listener binds to `127.0.0.1:8644`. Keep it private and configure any required tunnel separately. If a tunnel changes the port, use the address reachable from the peer in the callback field.
 
-```yaml
-plugins:
-  enabled: [a2a-platform, hermes-a2a-async]
-  entries:
-    hermes-a2a-async:
-      settings:
-        peers:
-          - agent: researcher
-            route: research-result
-          - agent: reviewer
-            route: review-result
-
-a2a_agents:
-  researcher:
-    url: https://researcher.example.org
-    auth:
-      type: bearer
-      token: "${RESEARCHER_A2A_TOKEN}"
-    timeout: 10
-  reviewer:
-    url: https://reviewer.example.org
-    auth:
-      type: bearer
-      token: "${REVIEWER_A2A_TOKEN}"
-    timeout: 10
-
-platforms:
-  webhook:
-    enabled: true
-    extra:
-      host: 127.0.0.1
-      port: 8644
-      routes:
-        research-result:
-          signature: generic
-          secret: "${RESEARCHER_RESULT_SECRET}"
-          prompt: "{__raw__}"
-          toolsets: []
-          deliver: log
-        review-result:
-          signature: generic
-          secret: "${REVIEWER_RESULT_SECRET}"
-          prompt: "{__raw__}"
-          toolsets: []
-          deliver: log
-```
-
-Enable both `a2a` and `hermes-a2a-async` in the toolsets available to your local chat. Preserve the rest of your tool selection. Restart the gateway after setup. Confirm the webhook listener is enabled, the secrets resolve, and each dedicated route is consumed by the plugin before sending sensitive work. Keep the payload template exactly as shown. Drain outstanding work and disable the corresponding webhook before removing a peer, changing its route or unloading the plugin. Without the hook, Hermes can treat a webhook as an ordinary new conversation.
+The editor refuses collisions with independently configured peers or routes. Manually managed native entries linked through **Agent settings** remain outside the editor. Finish pending work before changing or removing an agent. Removal deletes the editor's peer and route while leaving the shared listener and toolsets enabled. Disable incoming routes before unloading the plugin. Without the hook, Hermes can treat a webhook as an ordinary new conversation.
 
 ## Try it
 
