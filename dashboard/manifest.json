@@ -1,7 +1,7 @@
 {
   "name": "hermes-a2a-async",
   "label": "A2A Async",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "tab": { "hidden": true },
   "entry": "index.js",
   "api": "plugin_api.py"

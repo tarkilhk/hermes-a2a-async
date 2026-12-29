@@ -9,7 +9,7 @@ Use Hermes 1.1.2 or later with a file-backed default profile, a local session ga
 **Both plugins must support [contract v3](PROTOCOL.md).**
 
 1. Give each remote agent a shared secret. Use HTTPS or a private loopback tunnel.
-2. In **Settings → Plugins → A2A Async**, enter the **Callback base URL** once for Hermes. Use the address agents can reach. For example, `https://gateway.example.org` advertises `https://gateway.example.org/a2a/notifications`. Forward that path to the plugin listener at `127.0.0.1:8644`. Keep this port free of other listeners.
+2. In **Settings → Plugins → A2A Async**, enter the **Callback base URL** once for Hermes. Use the address agents can reach. For example, `https://gateway.example.org` advertises `https://gateway.example.org/a2a/notifications`. Route POST requests for that path to the plugin on port `8644`. It listens on `127.0.0.1` by default. For an HTTPS proxy on a separate host, set `HERMES_A2A_BIND` in the gateway service to the gateway’s private IP address and restart the gateway.
 3. Click **+ Add agent**. Enter the agent name, its URL and the same **Shared secret**. For a saved agent, leave the field blank to keep its secret or enter a replacement.
 4. Click **Save changes** and restart the gateway.
 

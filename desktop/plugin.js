@@ -146,7 +146,7 @@ function Editor({ epoch, rest }) {
           placeholder: 'https://gateway.example.org', onChange: e => edit(rows, e.target.value.trim()) })
       ),
       h('p', { style: base && !validOrigin(base) ? warning : { ...muted, overflowWrap: 'anywhere' } },
-        !base ? 'Enter the address remote agents use to reach Hermes. The receiver listens on 127.0.0.1:8644.' :
+        !base ? 'Enter the address remote agents use to reach Hermes.' :
           validOrigin(base) ? 'Agents send replies to ' + base + '/a2a/notifications' :
             'Use HTTPS or loopback HTTP without a path or trailing slash.')
     ),

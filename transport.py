@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import os
 import re
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -153,16 +154,17 @@ async def listen(runtime):
     while runtime.ctx.services.process_role != "gateway":
         await asyncio.sleep(1)
     runtime.wake()
+    host = os.environ.get("HERMES_A2A_BIND", "127.0.0.1")
     runner = web.AppRunner(receiver(runtime), access_log=None, auto_decompress=False)
     await runner.setup()
     try:
-        await web.TCPSite(runner, "127.0.0.1", PORT).start()
+        await web.TCPSite(runner, host, PORT).start()
         runtime.ready = True
         while True:
             await asyncio.sleep(60)
             await asyncio.to_thread(runtime.ledger.expire)
     except OSError:
-        log.error("A2A callback listener unavailable on 127.0.0.1:%d", PORT)
+        log.error("A2A callback listener unavailable on %s:%d", host, PORT)
     finally:
         runtime.ready = False
         await runner.cleanup()
