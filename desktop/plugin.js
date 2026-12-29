@@ -12,12 +12,13 @@ function variable(name) {
   return name && name.toUpperCase().replace(/[^A-Z0-9_]/g, '_').replace(/^(?=\d)/, '_') + '_A2A_BEARER'
 }
 
-function validOrigin(value) {
+function validOrigin(value, agent = false) {
   if (!/^https?:\/\/(?:[A-Za-z0-9._-]+|\[[0-9a-fA-F:]+\])(?::\d+)?$/.test(value)) return false
   try {
     const url = new URL(value)
     return url.port !== '0' && (url.protocol === 'https:' ||
-      ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
+      ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ||
+      (agent && /^http:\/\/[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?:\d+$/i.test(value)))
   } catch { return false }
 }
 
@@ -30,7 +31,7 @@ function issue(rows, row, field) {
   } else if (field === 'bearer_env') {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)) return 'Enter the variable name without $ or braces.'
     if (rows.some(other => row !== other && other.bearer_env === value)) return 'Use a separate variable for each agent.'
-  } else if (!validOrigin(value)) return 'Use HTTPS or loopback HTTP without a path or trailing slash.'
+  } else if (!validOrigin(value, field === 'url')) return 'Use HTTPS or loopback HTTP without a path or trailing slash.'
 }
 
 function payload(rows) {

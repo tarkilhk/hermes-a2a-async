@@ -86,6 +86,12 @@ a2a_agents:
         self.assertEqual(list(cfg["a2a_agents"]), ["external"])
         self.assertEqual(self.save([])["agents"], [])
 
+    def test_short_names_are_for_agent_tunnels_only(self):
+        row = {**self.bot, "url": "http://researcher:9000"}
+        self.assertEqual(self.save([row])["agents"], [row])
+        self.save([{**row, "callback_base_url": row["url"]}], 409)
+        self.save([{**row, "url": "http://researcher"}], 409)
+
     def test_invalid_fields(self):
         for change in (
             {"agent": "bot"},

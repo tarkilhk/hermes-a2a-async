@@ -26,7 +26,7 @@ def section(config, path):
     return config
 
 
-def check_origin(value):
+def check_origin(value, *, agent=False):
     message = "Use an HTTPS or loopback HTTP origin without a path."
     require(
         isinstance(value, str)
@@ -42,6 +42,13 @@ def check_origin(value):
             and (
                 url.scheme == "https"
                 or url.hostname in ("localhost", "127.0.0.1", "::1")
+                or (
+                    agent
+                    and url.port
+                    and re.fullmatch(
+                        r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?", url.hostname
+                    )
+                )
             ),
             message,
         )
@@ -74,7 +81,7 @@ def validate(base, rows):
         )
         names.add(name)
         variables.add(variable)
-        check_origin(row["url"])
+        check_origin(row["url"], agent=True)
         if row["callback_base_url"]:
             check_origin(row["callback_base_url"])
 

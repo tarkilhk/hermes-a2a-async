@@ -1,5 +1,6 @@
 import logging
 import re
+import socket
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -44,7 +45,7 @@ def setup(ctx: SetupContext):
         runtime.wake()
 
 
-def origin(value):
+def origin(value, *, agent=False):
     try:
         url = urlsplit(value)
         if (
@@ -57,12 +58,37 @@ def origin(value):
             and (
                 url.scheme == "https"
                 or url.hostname in ("localhost", "127.0.0.1", "::1")
+                or (
+                    agent
+                    and url.port
+                    and re.fullmatch(
+                        r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?", url.hostname
+                    )
+                )
             )
         ):
             return value
     except (ValueError, TypeError, AttributeError):
         pass
     raise ValueError("Use an HTTPS or loopback HTTP origin without a path.")
+
+
+def agent_origin(value):
+    """Pin a short tunnel name to the numeric origin advertised by the peer."""
+    url = urlsplit(value)
+    if url.scheme == "https" or url.hostname in ("localhost", "127.0.0.1", "::1"):
+        return value
+    try:
+        results = socket.getaddrinfo(url.hostname, url.port, type=socket.SOCK_STREAM)
+    except OSError:
+        raise ValueError(
+            "Cannot resolve the agent tunnel name on the gateway."
+        ) from None
+    if {addr[0] for *_, addr in results} != {"127.0.0.1"}:
+        raise ValueError(
+            "The HTTP agent name must resolve only to 127.0.0.1 on the gateway."
+        )
+    return f"http://127.0.0.1:{url.port}"
 
 
 def configured(settings):
@@ -81,7 +107,7 @@ def configured(settings):
             raise ValueError("Invalid or duplicate async agent.")
         base = origin(row["callback_base_url"] or settings.get("callback_base_url"))
         peers[row["agent"]] = (
-            origin(row["url"]),
+            origin(row["url"], agent=True),
             row["token"],
             base + transport.PATH,
         )
@@ -127,6 +153,7 @@ def delegate_async(
             return {"error": "Agent authentication is not configured."}
         if task and (bearer in task or ctx.services.redaction.redact(task) != task):
             return {"error": "Remove sensitive data before delegating."}
+        url = agent_origin(url)
         key, message, token = runtime.ledger.prepare(
             agent, url, callback, ctx.session_id, task, follow_up_to, retry_id
         )

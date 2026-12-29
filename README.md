@@ -15,7 +15,9 @@ Use Hermes 1.1.2 or later with a file-backed default profile, a local session ga
 3. Click **+ Add agent**. Enter the name and the agent origin as seen from Hermes, such as `https://agent.example.org`. Use the suggested bearer variable name or enter the one you provisioned. Never paste its value. For a different return network, expand **Override callback address** and enter that agent's callback base URL.
 4. Click **Save changes**. This also enables the plugin toolset for local chats. Restart the gateway to load the settings and environment. The listener needs exclusive use of its port.
 
-Use origins without a path or trailing slash. HTTP is restricted to loopback. Only send nonsecret investigation text to trusted peers. A remote agent must enforce its own read-only permissions.
+Use origins without a path or trailing slash. HTTP is restricted to loopback. For a local tunnel, you can enter a short agent name with an explicit port, such as `http://researcher:9000`. At dispatch the gateway requires that name to resolve exclusively to `127.0.0.1`. It uses the numeric origin for discovery and RPC, so the Agent Card must advertise `http://127.0.0.1:9000/a2a` for that example. This applies only to the agent URL.
+
+Only send nonsecret investigation text to trusted peers. A remote agent must enforce its own read-only permissions.
 
 ## Use it
 
