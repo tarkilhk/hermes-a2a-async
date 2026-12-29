@@ -10,10 +10,14 @@ Use Hermes 1.1.2 or later with a file-backed default profile, a local session ga
 
 **0.5.0 is a breaking change.** Drain old investigations before upgrading. Remove any obsolete fixed callbacks and free loopback port 8644 before using this receiver. Configure the new agents from scratch. There is no automatic conversion of the old webhook settings or request database. This editor leaves native Hermes peers, webhook settings and unrelated tools alone.
 
-1. Provision a bearer token for each agent in the gateway environment and on that agent. Protect the network with HTTPS or a private loopback tunnel.
+1. Provision a separate bearer token on each remote agent. Protect the network with HTTPS or a private loopback tunnel.
 2. Open **Settings → Plugins → A2A Async**. Set **Callback base URL** to the origin the remote agents can reach. For example, `https://gateway.example.org` advertises `https://gateway.example.org/a2a/notifications`. Forward that exact path to the plugin's listener on `127.0.0.1:8644`. Configure the **full URL** on the remote agent's allowlist for this sender.
-3. Click **+ Add agent**. Enter the name and the agent origin as seen from Hermes, such as `https://agent.example.org`. Use the suggested bearer variable name or enter the one you provisioned. Never paste its value. For a different return network, expand **Override callback address** and enter that agent's callback base URL.
+3. Click **+ Add agent**. Enter the name and the agent origin as seen from Hermes, such as `https://agent.example.org`. Paste the agent’s token in **Bearer token**. If the field says **Already configured**, leave it blank. For a different return network, expand **Override callback address** and enter that agent's callback base URL.
 4. Click **Save changes**. This also enables the plugin toolset for local chats. Restart the gateway to load the settings and environment. The listener needs exclusive use of its port.
+
+Hermes saves a pasted token in the default profile’s `.env` and writes only a reference to the agent settings. The editor never returns a stored token. To rotate a saved token, enter the replacement and save. Removing or renaming an agent leaves its credential in the profile.
+
+The name determines the credential. For example, `research-desk` uses `RESEARCH_DESK_A2A_BEARER`. If the gateway supplies that credential, the editor detects it automatically and leaves it read-only. Restart the gateway after provisioning an external credential. Version 0.6.0 requires the generated name. Before upgrading, remove any entries with custom variable names and add them again after updating both components.
 
 Use origins without a path or trailing slash. HTTP is restricted to loopback. For a local tunnel, you can enter a short agent name with an explicit port, such as `http://researcher:9000`. At dispatch the gateway requires that name to resolve exclusively to `127.0.0.1`. It uses the numeric origin for discovery and RPC, so the Agent Card must advertise `http://127.0.0.1:9000/a2a` for that example. This applies only to the agent URL.
 

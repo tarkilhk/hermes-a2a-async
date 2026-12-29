@@ -6,10 +6,11 @@ const bar = { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10 }
 const stack = { display: 'grid', gap: 14, minWidth: 0 }
 const columns = { ...stack, gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))' }
 const card = { ...stack, background: 'var(--ui-bg-card)', borderRadius: 12, padding: 18 }
+const tokenStates = ['missing', 'managed', 'saved']
 const warning = { color: 'var(--ui-red)', fontSize: 13 }
 
-function variable(name) {
-  return name && name.toUpperCase().replace(/[^A-Z0-9_]/g, '_').replace(/^(?=\d)/, '_') + '_A2A_BEARER'
+function tokenKey(name) {
+  return name.toUpperCase().replace(/[.-]/g, '_').replace(/^(?=\d)/, '_')
 }
 
 function validOrigin(value, agent = false) {
@@ -27,15 +28,53 @@ function issue(rows, row, field) {
   if (!value) return field === 'callback_base_url' ? '' : 'Required'
   if (field === 'agent') {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(value)) return 'Start with a letter or digit. Use up to 64 letters, digits, dots, underscores or hyphens.'
-    if (rows.some(other => row !== other && other.agent === value)) return 'This name is already in use.'
-  } else if (field === 'bearer_env') {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)) return 'Enter the variable name without $ or braces.'
-    if (rows.some(other => row !== other && other.bearer_env === value)) return 'Use a separate variable for each agent.'
+    if (rows.some(other => row !== other && tokenKey(other.agent) === tokenKey(value))) return 'Choose another name. These agents would share a token.'
   } else if (!validOrigin(value, field === 'url')) return 'Use HTTPS or loopback HTTP without a path or trailing slash.'
 }
 
-function payload(rows) {
-  return rows.map(({ agent, url, callback_base_url, bearer_env }) => ({ agent, url, callback_base_url, bearer_env }))
+function addresses(rows) {
+  return rows.map(({ agent, url, callback_base_url }) => ({ agent, url, callback_base_url }))
+}
+
+function TokenField({ row, validName, rest, setRows, saving, editToken }) {
+  const { agent, id, token_status: status } = row
+  useEffect(() => {
+    if (!validName || status) return
+    let active = true
+    function finish(result) {
+      if (active) setRows(rows => rows.map(item =>
+        item.id === id && item.agent === agent ? { ...item, token_status: result } : item))
+    }
+    const timer = setTimeout(async () => {
+      try {
+        const result = await rest('/token-status', { method: 'POST', body: { agent } })
+        finish(tokenStates.includes(result.status) ? result.status : 'failed')
+      } catch { finish('failed') }
+    }, 250)
+    return () => { active = false; clearTimeout(timer) }
+  }, [agent, id, status, validName, rest, setRows])
+
+  if (status === 'failed') {
+    return h('div', { style: bar },
+      h('span', { role: 'alert', style: warning }, 'Could not check the bearer token.'),
+      h(Button, { type: 'button', variant: 'outline', onClick: () =>
+        setRows(rows => rows.map(item => item.id === id ? { ...item, token_status: null } : item))
+      }, 'Retry'))
+  }
+  const managed = status === 'managed'
+  const stored = status === 'saved'
+  const placeholder = !validName ? 'Enter the agent name first' : !status ? 'Checking…' :
+    managed || stored ? 'Already configured' : 'Paste bearer token'
+  return h('label', { style: { ...stack, gap: 6 } },
+    h('span', null, 'Bearer token'),
+    h(Input, {
+      type: 'password', autoComplete: 'new-password', spellCheck: false, autoCapitalize: 'none',
+      value: row.token, placeholder, disabled: saving || !validName || !status || managed,
+      onChange: event => editToken(event.target.value.trim())
+    }),
+    validName && status && h('span', { style: muted }, managed ? 'Provided by the gateway.' :
+      stored ? 'Leave blank to keep the saved token.' : 'Hermes saves this token in the default profile.')
+  )
 }
 
 function Editor({ epoch, rest }) {
@@ -49,10 +88,11 @@ function Editor({ epoch, rest }) {
   const [reload, setReload] = useState(0)
 
   function load(data) {
-    if (typeof data?.callback_base_url !== 'string' || !Array.isArray(data.agents)) {
+    if (typeof data?.callback_base_url !== 'string' || !Array.isArray(data.agents) ||
+        data.agents.some(row => !tokenStates.includes(row.token_status))) {
       throw new Error('Update the agent component to match this editor.')
     }
-    const initial = data.agents.map(agent => ({ ...agent, id: nextId.current++ }))
+    const initial = data.agents.map(agent => ({ ...agent, id: nextId.current++, token: '' }))
     setBase(data.callback_base_url)
     setRows(initial)
     setSaved({ revision: data.revision, base: data.callback_base_url, rows: initial })
@@ -78,10 +118,13 @@ function Editor({ epoch, rest }) {
       : h('p', { role: 'status' }, 'Loading agents…')
   }
 
-  const agents = payload(rows)
-  const dirty = base !== saved.base || JSON.stringify(agents) !== JSON.stringify(payload(saved.rows))
+  const agents = addresses(rows)
+  const dirty = base !== saved.base || rows.some(row => row.token) ||
+    JSON.stringify(agents) !== JSON.stringify(addresses(saved.rows))
   const invalid = ((base || rows.length) && !validOrigin(base)) ||
-    rows.some(row => ['agent', 'url', 'callback_base_url', 'bearer_env'].some(field => issue(rows, row, field)))
+    rows.some(row => !row.token_status || row.token_status === 'failed' ||
+      (row.token_status === 'missing' && !row.token) ||
+      ['agent', 'url', 'callback_base_url'].some(field => issue(rows, row, field)))
 
   function edit(next, address = base) {
     setRows(next)
@@ -97,10 +140,13 @@ function Editor({ epoch, rest }) {
     setError('')
     try {
       const result = await rest('/agents', {
-        method: 'PUT', body: { revision: saved.revision, callback_base_url: base, agents }
+        method: 'PUT', body: {
+          revision: saved.revision, callback_base_url: base,
+          agents: agents.map((agent, index) => ({ ...agent, token: rows[index].token }))
+        }
       })
       if (gatewayActivationEpoch() !== epoch) return
-      if (result.callback_base_url !== base || JSON.stringify(payload(result.agents)) !== JSON.stringify(agents)) {
+      if (result.callback_base_url !== base || JSON.stringify(addresses(result.agents)) !== JSON.stringify(agents)) {
         throw new Error('The saved configuration changed. Reload to check it.')
       }
       load(result)
@@ -125,7 +171,10 @@ function Editor({ epoch, rest }) {
         onChange: event => {
           const value = event.target.value.trim()
           const next = { ...row, [field]: value }
-          if (field === 'agent' && row.bearer_env === variable(row.agent)) next.bearer_env = variable(value)
+          if (field === 'agent' && value !== row.agent) {
+            next.token = ''
+            next.token_status = null
+          }
           edit(rows.map(item => item === row ? next : item))
         }
       }),
@@ -148,7 +197,7 @@ function Editor({ epoch, rest }) {
     h('div', { style: bar },
       h('h2', { style: { fontSize: 17, fontWeight: 600, marginRight: 'auto' } }, 'Async agents'),
       h(Button, { type: 'button', variant: 'outline', disabled: saving,
-        onClick: () => edit([...rows, { id: nextId.current++, agent: '', url: '', bearer_env: '', callback_base_url: '', fresh: true }])
+        onClick: () => edit([...rows, { id: nextId.current++, agent: '', url: '', token: '', token_status: null, callback_base_url: '', fresh: true }])
       }, '+ Add agent')
     ),
     !rows.length && h('p', { style: muted }, 'Add an agent that supports A2A task push notifications.'),
@@ -159,8 +208,9 @@ function Editor({ epoch, rest }) {
         input(row, 'agent', 'Agent name', 'researcher'),
         input(row, 'url', 'A2A agent URL', 'https://agent.example.org')
       ),
-      input(row, 'bearer_env', 'Bearer token variable', 'RESEARCHER_A2A_BEARER'),
-      h('p', { style: muted }, 'Enter the gateway environment variable name only. Keep the token value out of this form.'),
+      h(TokenField, { row, rest, setRows, saving, validName: !issue(rows, row, 'agent'),
+        editToken: token => edit(rows.map(item => item === row ? { ...row, token } : item))
+      }),
       h('div', { style: { ...bar, alignItems: 'flex-start' } },
         h('details', { style: { flex: '1 1 230px' }, open: Boolean(row.callback_base_url) || undefined },
           h('summary', { style: { cursor: 'pointer', padding: '6px 0', fontSize: 13 } }, 'Override callback address'),
