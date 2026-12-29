@@ -2,6 +2,8 @@
 
 import hashlib
 import re
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
 from threading import Lock
 from urllib.parse import urlsplit
 
@@ -9,6 +11,13 @@ from fastapi import APIRouter, HTTPException
 from hermes_cli import config as hermes
 from hermes_cli.config import ConfigStore, ConfigWriteError
 from hermes_constants import get_default_hermes_root, get_hermes_home
+
+# Hermes mounts plugin_api.py as a standalone module, outside the agent package.
+_spec = spec_from_file_location(
+    __name__ + "_discovery", Path(__file__).with_name("discovery.py")
+)
+discovery = module_from_spec(_spec)
+_spec.loader.exec_module(discovery)
 
 router = APIRouter()
 # A save touches both .env and config.yaml. Keep editor requests together.
@@ -137,6 +146,43 @@ def get_agents():
         return snapshot()[3]
 
 
+def check_token(token):
+    require(
+        16 <= len(token) <= 512 and re.fullmatch(r"[a-zA-Z0-9._~+/-]+=*", token),
+        "Use 16–512 letters, digits or . _ ~ + / - with optional trailing = padding.",
+    )
+
+
+@router.post("/agents/test")
+def test_connection(body: dict):
+    default_profile()
+    name, url, token = body.get("agent"), body.get("url"), body.get("token", "")
+    key = variable(name)
+    check_origin(url, agent=True)
+    require(isinstance(token, str), "Enter a shared secret.")
+    if not token:
+        # A saved credential must never be sent to a different destination.
+        with settings_lock:
+            agents = snapshot()[3]["agents"]
+            require(
+                any(row["agent"] == name and row["url"] == url for row in agents),
+                "Enter the shared secret to test a new address.",
+            )
+            token = hermes.load_env().get(key)
+            require(token, "Enter a shared secret.")
+    check_token(token)
+    try:
+        origin = discovery.agent_origin(url)
+        with discovery.client(token) as client:
+            discovery.discover(client, origin)
+    except discovery.DiscoveryError as exc:
+        return {"ok": False, "message": str(exc)}
+    return {
+        "ok": True,
+        "message": "Connected. A2A push supported. Callback not tested.",
+    }
+
+
 @router.put("/agents")
 def save_agents(body: dict):
     with settings_lock:
@@ -157,11 +203,7 @@ def update(body):
         key = variable(row["agent"])
         token = row["token"]
         if token:
-            require(
-                16 <= len(token) <= 512
-                and re.fullmatch(r"[a-zA-Z0-9._~+/-]+=*", token),
-                "Use 16–512 letters, digits or . _ ~ + / - with optional trailing = padding.",
-            )
+            check_token(token)
             writes[key] = token
         else:
             require(

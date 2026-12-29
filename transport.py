@@ -1,41 +1,19 @@
 """Narrow A2A v1.0 JSON-RPC client and private push notification receiver."""
 
 import asyncio
-import json
 import logging
 import os
 import re
-from urllib.parse import urlsplit
 from uuid import uuid4
 
-import httpx
 from aiohttp import web
 
+from .dashboard import discovery
 from .ledger import Refusal
 
 PATH = "/a2a/notifications"
 PORT = 8644
 log = logging.getLogger(__name__)
-
-
-class DiscoveryError(Exception):
-    pass
-
-
-def endpoint(origin, card):
-    if card.get("capabilities", {}).get("pushNotifications") is not True:
-        raise ValueError("Peer does not advertise push notifications.")
-    for item in card["supportedInterfaces"]:
-        if item["protocolBinding"] != "JSONRPC" or item["protocolVersion"] != "1.0":
-            continue
-        url = item["url"]
-        if (
-            url.startswith(origin + "/")
-            and not re.search(r"[\s\\?#\x00-\x1f]", url)
-            and urlsplit(url).netloc == urlsplit(origin).netloc
-        ):
-            return url, item.get("tenant")
-    raise ValueError("No same-origin A2A 1.0 JSON-RPC endpoint.")
 
 
 def request(key, message, callback, tenant=None):
@@ -62,44 +40,14 @@ def request(key, message, callback, tenant=None):
     }
 
 
-def read_json(response):
-    response.raise_for_status()
-    raw = bytearray()
-    for chunk in response.iter_raw():
-        raw.extend(chunk)
-        if len(raw) > 65536:
-            raise ValueError("Oversized peer response.")
-    return json.loads(raw.decode("utf-8"))
-
-
 def send(origin, bearer, key, message, callback):
-    # Credentials never enter a model-visible tool call, URL, proxy or redirect.
-    headers = {
-        "Authorization": "Bearer " + bearer,
-        "A2A-Version": "1.0",
-        "Accept-Encoding": "identity",
-    }
-    with httpx.Client(
-        headers=headers, timeout=10, follow_redirects=False, trust_env=False
-    ) as client:
-        try:
-            with client.stream(
-                "GET", origin + "/.well-known/agent-card.json"
-            ) as response:
-                url, tenant = endpoint(origin, read_json(response))
-        except (
-            httpx.HTTPError,
-            KeyError,
-            TypeError,
-            ValueError,
-            AttributeError,
-        ) as exc:
-            raise DiscoveryError() from exc
+    with discovery.client(bearer) as client:
+        url, tenant = discovery.discover(client, origin)
         body = request(key, message, callback, tenant)
         with client.stream("POST", url, json=body) as response:
             if response.status_code in (400, 401, 403, 404, 405, 413, 415, 422):
                 return "rejected", None
-            reply = read_json(response)
+            reply = discovery.read_json(response)
         if reply["jsonrpc"] != "2.0" or reply["id"] != body["id"]:
             raise ValueError("Unmatched acknowledgement.")
         if "error" in reply:

@@ -1,12 +1,12 @@
 import logging
 import re
-import socket
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from hermes_sdk import Plugin, SetupContext, ToolCall
 
 from . import transport
+from .dashboard import discovery
 from .delivery import recover
 from .ledger import Ledger
 
@@ -82,24 +82,6 @@ def origin(value, *, agent=False):
     )
 
 
-def agent_origin(value):
-    """Pin a short tunnel name to the numeric origin advertised by the peer."""
-    url = urlsplit(value)
-    if url.scheme == "https" or url.hostname in ("localhost", "127.0.0.1", "::1"):
-        return value
-    try:
-        results = socket.getaddrinfo(url.hostname, url.port, type=socket.SOCK_STREAM)
-    except OSError:
-        raise ValueError(
-            "Cannot resolve the agent tunnel name on the gateway."
-        ) from None
-    if {addr[0] for *_, addr in results} != {"127.0.0.1"}:
-        raise ValueError(
-            "The HTTP agent name must resolve only to 127.0.0.1 on the gateway."
-        )
-    return f"http://127.0.0.1:{url.port}"
-
-
 def configured(settings):
     agents = settings.get("agents", [])
     if not isinstance(agents, list):
@@ -162,15 +144,15 @@ def delegate_async(
             return {"error": "Agent authentication is not configured."}
         if task and (bearer in task or ctx.services.redaction.redact(task) != task):
             return {"error": "Remove sensitive data before delegating."}
-        url = agent_origin(url)
+        url = discovery.agent_origin(url)
         key, message = runtime.ledger.prepare(
             agent, url, callback, ctx.session_id, task, follow_up_to, retry_id
         )
-    except ValueError as exc:
+    except (ValueError, discovery.DiscoveryError) as exc:
         return {"error": str(exc)}
     try:
         status, task_id = transport.send(url, bearer, key, message, callback)
-    except transport.DiscoveryError:
+    except discovery.DiscoveryError:
         if not retry_id:
             runtime.ledger.sent(key, "rejected")
             return {

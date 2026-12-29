@@ -35,6 +35,36 @@ function addresses(rows) {
   return rows.map(({ agent, url }) => ({ agent, url }))
 }
 
+function ConnectionTest({ row, original, rest, saving, valid }) {
+  const [result, setResult] = useState(null)
+  const current = result?.row === row ? result : null
+  const savedSecret = row.has_secret && original?.url === row.url
+  const needsSecret = !row.token && !savedSecret
+
+  async function test() {
+    setResult({ row, pending: true })
+    const { agent, url, token } = row
+    try {
+      const { ok, message } = await rest('/agents/test', {
+        method: 'POST', body: { agent, url, token }
+      })
+      setResult({ row, ok, message })
+    } catch (err) {
+      setResult({ row, ok: false, message: err.message || 'Connection test failed.' })
+    }
+  }
+
+  return h('div', { style: { ...bar, flex: '1 1 240px' } },
+    h(Button, { type: 'button', variant: 'outline',
+      disabled: saving || !valid || needsSecret || current?.pending,
+      onClick: test
+    }, current?.pending ? 'Testing…' : 'Test connection'),
+    h('span', { role: 'status', style: { ...muted, flex: '1 1 180px',
+      ...(current?.ok === false ? warning : {}) } },
+      current?.message || (valid && needsSecret ? 'Enter the shared secret to test this address.' : ''))
+  )
+}
+
 function Editor({ epoch, rest }) {
   const nextId = useRef(0)
   const [saved, setSaved] = useState(null)
@@ -174,7 +204,11 @@ function Editor({ epoch, rest }) {
             item === row ? { ...row, token: event.target.value.trim() } : item))
         })
       ),
-      h('div', { style: { ...bar, justifyContent: 'flex-end' } },
+      h('div', { style: bar },
+        h(ConnectionTest, {
+          row, original: saved.rows.find(item => item.id === row.id), rest, saving,
+          valid: !issue(rows, row, 'agent') && !issue(rows, row, 'url')
+        }),
         h(Button, { type: 'button', variant: 'ghost', disabled: saving,
           'aria-label': 'Remove ' + (row.agent || 'agent ' + (i + 1)),
           onClick: () => edit(rows.filter(item => item !== row))

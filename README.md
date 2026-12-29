@@ -11,7 +11,8 @@ Use Hermes 1.1.2 or later with a file-backed default profile, a local session ga
 1. Give each remote agent a shared secret of 16–512 bearer token characters. Use HTTPS or a local tunnel for the agent URL.
 2. In **Settings → Plugins → A2A Async**, enter the **Callback base URL** once for Hermes. Use the address agents can reach. For example, `https://gateway.example.org` advertises `https://gateway.example.org/a2a/notifications`. Route POST requests for that path to the plugin on port `8644`. It listens on `127.0.0.1` by default. For an HTTPS proxy on a separate host, set `HERMES_A2A_BIND` in the gateway service to the gateway’s private IP address and restart the gateway.
 3. Click **+ Add agent**. Enter the agent name, its URL and the same **Shared secret**. For a saved agent, leave the field blank to keep its secret or enter a replacement.
-4. Click **Save changes** and restart the gateway.
+4. Click **Test connection** to fetch the Agent Card from the Hermes host and check A2A 1.0 push support. You can test before saving with a pasted secret. A saved secret works only for its saved name and URL. This sends no task and does not test the return path.
+5. Click **Save changes** and restart the gateway.
 
 Hermes sends its callback URL with every task. The secret authenticates the request and verifies the signed reply. Keep it out of chat. The plugin stores pasted secrets in the default profile’s `.env` and only references them in agent settings. To rotate a saved secret, enter a replacement and save. Removing or renaming an agent leaves its credential in the profile.
 

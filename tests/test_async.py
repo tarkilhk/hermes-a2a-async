@@ -109,7 +109,7 @@ class AsyncTests(unittest.TestCase):
             self.assertIn("error", self.ask())
         self.call.assert_not_called()
 
-    @patch.object(plugin.socket, "getaddrinfo")
+    @patch.object(plugin.discovery.socket, "getaddrinfo")
     def test_short_tunnel_name_pins_dispatch_to_loopback(self, resolve):
         self.ctx.services.settings["callback_base_url"] = "http://gateway.lan:8644"
         self.ctx.services.settings["agents"][0]["url"] = "http://researcher:9000"
@@ -190,7 +190,7 @@ class AsyncTests(unittest.TestCase):
         self.assertEqual(self.db.pending(), [])
 
     def test_failed_retry_cannot_cancel_a_prior_dispatch(self):
-        self.call.side_effect = plugin.transport.DiscoveryError()
+        self.call.side_effect = plugin.discovery.DiscoveryError()
         self.assertIn("error", self.ask())
         self.call.side_effect = TimeoutError()
         key = self.ask()["request_id"]
@@ -462,8 +462,8 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             ("https://other.example.org/a2a", True),
             ("https://agent.example.org/a2a", False),
         ):
-            with self.assertRaises(ValueError):
-                plugin.transport.endpoint(
+            with self.assertRaises(plugin.discovery.DiscoveryError):
+                plugin.discovery.endpoint(
                     "https://agent.example.org",
                     {
                         "capabilities": {"pushNotifications": push},
