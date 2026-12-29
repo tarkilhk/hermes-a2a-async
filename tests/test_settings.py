@@ -44,14 +44,14 @@ a2a_agents:
         self.client = self.enterContext(TestClient(app))
         self.version = self.client.get("/agents").json()["revision"]
 
-    def save(self, rows, status=200):
+    def save(self, rows, status=200, *, base="https://gateway.example.org"):
         before = self.path.read_bytes()
         result = self.client.put(
             "/agents",
             json={
                 "agents": rows,
                 "revision": self.version,
-                "callback_base_url": "https://gateway.example.org",
+                "callback_base_url": base,
             },
         )
         self.assertEqual(result.status_code, status, result.text)
@@ -93,7 +93,21 @@ a2a_agents:
         self.assertEqual(list(cfg["a2a_agents"]), ["external"])
         self.assertEqual(self.save([])["agents"], [])
 
-    def test_short_names_are_for_agent_tunnels_only(self):
+    def test_callback_and_agent_origins(self):
+        for base in (
+            "http://gateway.lan",
+            "http://192.0.2.1:8644",
+            "https://gateway.lan",
+        ):
+            self.assertEqual(
+                self.save([self.bot], base=base)["callback_base_url"], base
+            )
+        for base in (
+            "ftp://gateway.lan",
+            "http://gateway.lan/",
+            "http://gateway.lan:0",
+        ):
+            self.save([self.bot], 409, base=base)
         row = {**self.bot, "url": "http://researcher:9000"}
         self.assertEqual(self.save([row])["agents"][0]["url"], row["url"])
         self.save([{**row, "callback_base_url": row["url"]}], 409)
@@ -105,6 +119,9 @@ a2a_agents:
             {"agent": "../bad"},
             {"agent": "BOT"},
             {"token": "private-value-\ninvalid"},
+            {"token": "x" * 15},
+            {"token": "x" * 513},
+            {"token": "private-value-invalid!"},
             {"token": "${OTHER}"},
             {"token": ""},
             {"bearer_env": "BEARER_BOT"},

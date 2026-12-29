@@ -63,11 +63,11 @@ def origin(value, *, agent=False):
                 r"https?://(?:[A-Za-z0-9._-]+|\[[0-9a-fA-F:]+\])(?::\d+)?", value
             )
             and (
-                url.scheme == "https"
+                not agent
+                or url.scheme == "https"
                 or url.hostname in ("localhost", "127.0.0.1", "::1")
                 or (
-                    agent
-                    and url.port
+                    url.port
                     and re.fullmatch(r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?", url.hostname)
                 )
             )
@@ -75,7 +75,11 @@ def origin(value, *, agent=False):
             return value
     except (ValueError, TypeError, AttributeError):
         pass
-    raise ValueError("Use an HTTPS or loopback HTTP origin without a path.")
+    raise ValueError(
+        "Use HTTPS or a local HTTP tunnel for the agent URL."
+        if agent
+        else "Enter an HTTP or HTTPS callback base URL without a path or trailing slash."
+    )
 
 
 def agent_origin(value):

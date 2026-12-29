@@ -16,9 +16,9 @@ function validOrigin(value, agent = false) {
   if (!/^https?:\/\/(?:[A-Za-z0-9._-]+|\[[0-9a-fA-F:]+\])(?::\d+)?$/.test(value)) return false
   try {
     const url = new URL(value)
-    return url.port !== '0' && (url.protocol === 'https:' ||
+    return url.port !== '0' && (!agent || url.protocol === 'https:' ||
       ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ||
-      (agent && /^http:\/\/[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?:\d+$/i.test(value)))
+      /^http:\/\/[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?:\d+$/i.test(value))
   } catch { return false }
 }
 
@@ -28,7 +28,7 @@ function issue(rows, row, field) {
   if (field === 'agent') {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(value)) return 'Start with a letter or digit. Use up to 64 letters, digits, dots, underscores or hyphens.'
     if (rows.some(other => row !== other && tokenKey(other.agent) === tokenKey(value))) return 'Choose another name. These agents would share a secret.'
-  } else if (!validOrigin(value, field === 'url')) return 'Use HTTPS or loopback HTTP without a path or trailing slash.'
+  } else if (!validOrigin(value, true)) return 'Use HTTPS or a local HTTP tunnel for the agent URL.'
 }
 
 function addresses(rows) {
@@ -148,7 +148,7 @@ function Editor({ epoch, rest }) {
       h('p', { style: base && !validOrigin(base) ? warning : { ...muted, overflowWrap: 'anywhere' } },
         !base ? 'Enter the address remote agents use to reach Hermes.' :
           validOrigin(base) ? 'Agents send replies to ' + base + '/a2a/notifications' :
-            'Use HTTPS or loopback HTTP without a path or trailing slash.')
+            'Enter an HTTP or HTTPS callback base URL without a path or trailing slash.')
     ),
     h('div', { style: bar },
       h('h2', { style: { fontSize: 17, fontWeight: 600, marginRight: 'auto' } }, 'Async agents'),

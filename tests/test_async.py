@@ -111,6 +111,7 @@ class AsyncTests(unittest.TestCase):
 
     @patch.object(plugin.socket, "getaddrinfo")
     def test_short_tunnel_name_pins_dispatch_to_loopback(self, resolve):
+        self.ctx.services.settings["callback_base_url"] = "http://gateway.lan:8644"
         self.ctx.services.settings["agents"][0]["url"] = "http://researcher:9000"
         local = (2, 1, 6, "", ("127.0.0.1", 9000))
         remote = (2, 1, 6, "", ("192.0.2.1", 9000))
@@ -121,7 +122,7 @@ class AsyncTests(unittest.TestCase):
         self.assertEqual(self.ask()["status"], "accepted")
         self.assertEqual(self.call.call_args.args[0], "http://127.0.0.1:9000")
         self.assertEqual(
-            self.call.call_args.args[-1], "http://127.0.0.1:9988/a2a/notifications"
+            self.call.call_args.args[-1], "http://gateway.lan:8644/a2a/notifications"
         )
 
     def test_two_peers_return_out_of_order(self):

@@ -1,6 +1,6 @@
 # Async task contract v3
 
-This is a narrow profile of [A2A 1.0](https://a2a-protocol.org/latest/specification/). Hermes sends a task with an inline push configuration. The peer accepts durably, then posts one final Task or input request. Each pair shares one secret. The agent runs tasks with its normal permissions and approval rules. All values in these examples are fictitious.
+This is a narrow profile of [A2A 1.0](https://a2a-protocol.org/latest/specification/). Hermes sends a task with an inline push configuration. The peer accepts durably, then posts one final Task or input request. Each pair shares one secret of 16–512 bearer token characters (letters, digits, `.`, `_`, `~`, `+`, `/`, `-` and optional trailing `=` padding). The agent runs tasks with its normal permissions and approval rules. All values in these examples are fictitious.
 
 ## Discovery
 
@@ -34,7 +34,7 @@ POST to the advertised RPC URL with `Content-Type: application/json` and `A2A-Ve
 
 The single text part is serialized JSON with a nonblank `task` (up to 8192 UTF-8 bytes) and optionally `follow_up_to` (the earlier request UUID). A follow-up gets a new request UUID and continues the finished parent session. Reject unknown task fields, including any callback or chat selectors in the text.
 
-The authenticated caller supplies the complete callback URL in `params.configuration.taskPushNotificationConfig.url`. POST to that URL as supplied. The caller chooses the path. Hermes uses `/a2a/notifications` in this example. Peers must neither require that path nor append it. Require HTTPS or loopback HTTP. Reject user information, query strings, fragments and redirects. Never take a destination from the task text. Keep transport credentials and callback metadata out of agent prompts and logs.
+The authenticated caller supplies the complete callback URL in `params.configuration.taskPushNotificationConfig.url`. POST to that URL as supplied. The caller chooses the path. Hermes uses `/a2a/notifications` in this example. Peers must neither require that path nor append it. Accept both HTTP and HTTPS callback URLs, including LAN hostnames and addresses. Reject user information, query strings, fragments and redirects. Never take a destination from the task text. Keep transport credentials and callback metadata out of agent prompts and logs.
 
 ## Acknowledgement
 

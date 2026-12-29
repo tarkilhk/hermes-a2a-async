@@ -8,14 +8,16 @@ Use Hermes 1.1.2 or later with a file-backed default profile, a local session ga
 
 **Both plugins must support [contract v3](PROTOCOL.md).**
 
-1. Give each remote agent a shared secret. Use HTTPS or a private loopback tunnel.
+1. Give each remote agent a shared secret of 16–512 bearer token characters. Use HTTPS or a local tunnel for the agent URL.
 2. In **Settings → Plugins → A2A Async**, enter the **Callback base URL** once for Hermes. Use the address agents can reach. For example, `https://gateway.example.org` advertises `https://gateway.example.org/a2a/notifications`. Route POST requests for that path to the plugin on port `8644`. It listens on `127.0.0.1` by default. For an HTTPS proxy on a separate host, set `HERMES_A2A_BIND` in the gateway service to the gateway’s private IP address and restart the gateway.
 3. Click **+ Add agent**. Enter the agent name, its URL and the same **Shared secret**. For a saved agent, leave the field blank to keep its secret or enter a replacement.
 4. Click **Save changes** and restart the gateway.
 
 Hermes sends its callback URL with every task. The secret authenticates the request and verifies the signed reply. Keep it out of chat. The plugin stores pasted secrets in the default profile’s `.env` and only references them in agent settings. To rotate a saved secret, enter a replacement and save. Removing or renaming an agent leaves its credential in the profile.
 
-Use origins without a path or trailing slash. HTTP is restricted to loopback. For a local tunnel, you can enter a short agent name with an explicit port, such as `http://researcher:9000`. At dispatch the gateway requires that name to resolve exclusively to `127.0.0.1`. It uses the numeric origin for discovery and RPC, so the Agent Card must advertise `http://127.0.0.1:9000/a2a` for that example. This applies only to the agent URL.
+Use origins without a path or trailing slash. Callback URLs accept HTTP and HTTPS. For example, `http://gateway.lan:8644` sends signed replies directly to the listener. HTTP leaves reply contents readable on the network.
+
+For a local agent tunnel, you can enter a short agent name with an explicit port, such as `http://researcher:9000`. At dispatch the gateway requires that name to resolve exclusively to `127.0.0.1`. It uses the numeric origin for discovery and RPC, so the Agent Card must advertise `http://127.0.0.1:9000/a2a` for that example. This applies only to the agent URL.
 
 Send tasks only to trusted agents. A task can cause changes if the receiving agent has permission to make them.
 

@@ -31,7 +31,11 @@ def section(config, path):
 
 
 def check_origin(value, *, agent=False):
-    message = "Use an HTTPS or loopback HTTP origin without a path."
+    message = (
+        "Use HTTPS or a local HTTP tunnel for the agent URL."
+        if agent
+        else "Enter an HTTP or HTTPS callback base URL without a path or trailing slash."
+    )
     require(
         isinstance(value, str)
         and re.fullmatch(
@@ -44,11 +48,11 @@ def check_origin(value, *, agent=False):
         require(
             url.port != 0
             and (
-                url.scheme == "https"
+                not agent
+                or url.scheme == "https"
                 or url.hostname in ("localhost", "127.0.0.1", "::1")
                 or (
-                    agent
-                    and url.port
+                    url.port
                     and re.fullmatch(r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?", url.hostname)
                 )
             ),
@@ -154,8 +158,9 @@ def update(body):
         token = row["token"]
         if token:
             require(
-                re.fullmatch(r"[a-zA-Z0-9._~+/-]+=*", token),
-                "Enter the shared secret alone, without a prefix or spaces.",
+                16 <= len(token) <= 512
+                and re.fullmatch(r"[a-zA-Z0-9._~+/-]+=*", token),
+                "Use 16–512 letters, digits or . _ ~ + / - with optional trailing = padding.",
             )
             writes[key] = token
         else:
