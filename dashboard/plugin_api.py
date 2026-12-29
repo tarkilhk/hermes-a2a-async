@@ -68,29 +68,11 @@ def variable(name):
     return ("_" if slug[0].isdigit() else "") + slug + "_A2A_BEARER"
 
 
-def token_status(key):
-    # A token supplied by the gateway must never be shadowed by a UI write.
-    local = hermes.load_env().get(key)
-    value = hermes.get_env_value(key)
-    if value and value != local:
-        return "managed"
-    if local:
-        return "saved"
-    return "missing"
-
-
 def default_profile():
     require(
         get_hermes_home().resolve() == get_default_hermes_root().resolve(),
         "Open A2A Async on the default profile.",
     )
-
-
-@router.post("/token-status")
-def check_token(body: dict):
-    default_profile()
-    with settings_lock:
-        return {"status": token_status(variable(body.get("agent")))}
 
 
 def validate(base, rows):
@@ -121,6 +103,7 @@ def snapshot():
     settings = section(config, SETTINGS)
     base, agents = settings.get("callback_base_url", ""), settings.get("agents", [])
     validate(base, agents)
+    local = hermes.load_env()
     public = []
     for row in agents:
         key = variable(row["agent"])
@@ -132,7 +115,7 @@ def snapshot():
             {
                 "agent": row["agent"],
                 "url": row["url"],
-                "token_status": token_status(key),
+                "has_secret": bool(local.get(key)),
             }
         )
     revision = hashlib.sha256(repr(version).encode()).hexdigest()
@@ -164,13 +147,12 @@ def update(body):
     )
     base, rows = body.get("callback_base_url"), body.get("agents")
     validate(base, rows)
+    saved = {row["agent"] for row in previous["agents"] if row["has_secret"]}
     writes = {}
     for row in rows:
         key = variable(row["agent"])
-        status = token_status(key)
         token = row["token"]
         if token:
-            require(status != "managed", "This secret is provided by the gateway.")
             require(
                 re.fullmatch(r"[a-zA-Z0-9._~+/-]+=*", token),
                 "Enter the shared secret alone, without a prefix or spaces.",
@@ -178,7 +160,8 @@ def update(body):
             writes[key] = token
         else:
             require(
-                status != "missing", "Enter a shared secret for each unconfigured agent."
+                row["agent"] in saved,
+                "Enter a shared secret for each unconfigured agent.",
             )
         row["token"] = "${" + key + "}"
     changes = {SETTINGS + ".callback_base_url": base, SETTINGS + ".agents": rows}

@@ -35,7 +35,8 @@ a2a_agents:
   external: {url: 'https://example.org'}
 """)
         self.bot, self.other = agent("bot"), agent("other.test")
-        env = {"HERMES_HOME": tmp.name, "BOT_A2A_BEARER": "private-value-managed"}
+        env = {"HERMES_HOME": tmp.name, "BOT_A2A_BEARER": "private-value-inherited"}
+        self.bot["token"] = "private-value-local"
         self.other["token"] = "private-value-pasted"
         self.enterContext(patch.dict(os.environ, env))
         app = FastAPI()
@@ -65,13 +66,15 @@ a2a_agents:
         self.assertEqual(self.client.get("/agents").json()["agents"], [])
         saved = self.save([self.bot, self.other])
         self.assertEqual(saved, self.client.get("/agents").json())
-        self.assertEqual(
-            [row["token_status"] for row in saved["agents"]], ["managed", "saved"]
-        )
+        self.assertTrue(all(row["has_secret"] for row in saved["agents"]))
         self.assertNotIn("token", saved["agents"][0])
         self.assertNotIn("bearer_env", saved["agents"][1])
         self.assertEqual(
-            plugin_api.hermes.load_env(), {"OTHER_TEST_A2A_BEARER": self.other["token"]}
+            plugin_api.hermes.load_env(),
+            {
+                "BOT_A2A_BEARER": self.bot["token"],
+                "OTHER_TEST_A2A_BEARER": self.other["token"],
+            },
         )
         self.assertEqual(saved["callback_base_url"], "https://gateway.example.org")
         self.assertNotIn("private-value-", self.path.read_text())
@@ -85,7 +88,7 @@ a2a_agents:
         expanded = plugin_api.ConfigStore.active().read("merged")["plugins"]["entries"][
             plugin_api.PLUGIN
         ]["settings"]
-        self.assertEqual(expanded["agents"][0]["token"], "private-value-managed")
+        self.assertEqual(expanded["agents"][0]["token"], self.bot["token"])
         self.assertEqual(cfg["platforms"], {"api_server": {"enabled": True}})
         self.assertEqual(list(cfg["a2a_agents"]), ["external"])
         self.assertEqual(self.save([])["agents"], [])
@@ -116,21 +119,20 @@ a2a_agents:
             with self.subTest(change=change):
                 self.save([self.bot, {**self.other, **change}], 409)
 
-    def test_token_status_and_managed_protection(self):
-        def status(name):
-            r = self.client.post("/token-status", json={"agent": name})
-            self.assertNotIn("private-value-", r.text)
-            return r.json()
-
-        self.assertEqual(status("bot"), {"status": "managed"})
-        self.assertEqual(status("other.test"), {"status": "missing"})
-        self.save([{**self.bot, "token": "private-value-replace"}], 409)
-        self.assertEqual(plugin_api.hermes.load_env(), {})
-        self.save([self.other])
-        self.assertEqual(status("other-test"), {"status": "saved"})
+    def test_inherited_secret_never_locks_or_supplies_the_field(self):
+        self.save([agent("bot")], 409)
+        self.save([self.bot])
+        os.environ["BOT_A2A_BEARER"] = "private-value-stale"
+        self.save([agent("bot")])
         self.assertEqual(
-            self.client.post("/token-status", json={"agent": "a/b"}).status_code, 409
+            plugin_api.hermes.load_env()["BOT_A2A_BEARER"], self.bot["token"]
         )
+        self.save([{**self.bot, "token": "private-value-replacement"}])
+        self.assertEqual(
+            plugin_api.hermes.load_env()["BOT_A2A_BEARER"], "private-value-replacement"
+        )
+        self.save([])
+        self.save([agent("bot")], 409)
 
     def test_edit_rotate_and_remove(self):
         self.save([self.other])
@@ -182,8 +184,4 @@ a2a_agents:
             plugin_api, "get_default_hermes_root", return_value=self.home.parent
         ):
             self.assertEqual(self.client.get("/agents").status_code, 409)
-            self.assertEqual(
-                self.client.post("/token-status", json={"agent": "bot"}).status_code,
-                409,
-            )
             self.save([self.bot], 409)

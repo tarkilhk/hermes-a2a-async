@@ -6,7 +6,6 @@ const bar = { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10 }
 const stack = { display: 'grid', gap: 14, minWidth: 0 }
 const columns = { ...stack, gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))' }
 const card = { ...stack, background: 'var(--ui-bg-card)', borderRadius: 12, padding: 18 }
-const tokenStates = ['missing', 'managed', 'saved']
 const warning = { color: 'var(--ui-red)', fontSize: 13 }
 
 function tokenKey(name) {
@@ -36,47 +35,6 @@ function addresses(rows) {
   return rows.map(({ agent, url }) => ({ agent, url }))
 }
 
-function TokenField({ row, validName, rest, setRows, saving, editToken }) {
-  const { agent, id, token_status: status } = row
-  useEffect(() => {
-    if (!validName || status) return
-    let active = true
-    function finish(result) {
-      if (active) setRows(rows => rows.map(item =>
-        item.id === id && item.agent === agent ? { ...item, token_status: result } : item))
-    }
-    const timer = setTimeout(async () => {
-      try {
-        const result = await rest('/token-status', { method: 'POST', body: { agent } })
-        finish(tokenStates.includes(result.status) ? result.status : 'failed')
-      } catch { finish('failed') }
-    }, 250)
-    return () => { active = false; clearTimeout(timer) }
-  }, [agent, id, status, validName, rest, setRows])
-
-  if (status === 'failed') {
-    return h('div', { style: bar },
-      h('span', { role: 'alert', style: warning }, 'Could not check the shared secret.'),
-      h(Button, { type: 'button', variant: 'outline', onClick: () =>
-        setRows(rows => rows.map(item => item.id === id ? { ...item, token_status: null } : item))
-      }, 'Retry'))
-  }
-  const managed = status === 'managed'
-  const stored = status === 'saved'
-  const placeholder = !validName ? 'Enter the agent name first' : !status ? 'Checking…' :
-    managed || stored ? 'Already configured' : 'Paste shared secret'
-  return h('label', { style: { ...stack, gap: 6 } },
-    h('span', null, 'Shared secret'),
-    h(Input, {
-      type: 'password', autoComplete: 'new-password', spellCheck: false, autoCapitalize: 'none',
-      value: row.token, placeholder, disabled: saving || !validName || !status || managed,
-      onChange: event => editToken(event.target.value.trim())
-    }),
-    validName && status && h('span', { style: muted }, managed ? 'Provided by the gateway.' :
-      stored ? 'Leave blank to keep the saved secret.' : 'Hermes saves this secret in the default profile.')
-  )
-}
-
 function Editor({ epoch, rest }) {
   const nextId = useRef(0)
   const [saved, setSaved] = useState(null)
@@ -89,7 +47,7 @@ function Editor({ epoch, rest }) {
 
   function load(data) {
     if (typeof data?.callback_base_url !== 'string' || !Array.isArray(data.agents) ||
-        data.agents.some(row => !tokenStates.includes(row.token_status))) {
+        data.agents.some(row => typeof row.has_secret !== 'boolean')) {
       throw new Error('Update the agent component to match this editor.')
     }
     const initial = data.agents.map(agent => ({ ...agent, id: nextId.current++, token: '' }))
@@ -122,8 +80,7 @@ function Editor({ epoch, rest }) {
   const dirty = base !== saved.base || rows.some(row => row.token) ||
     JSON.stringify(agents) !== JSON.stringify(addresses(saved.rows))
   const invalid = ((base || rows.length) && !validOrigin(base)) ||
-    rows.some(row => !row.token_status || row.token_status === 'failed' ||
-      (row.token_status === 'missing' && !row.token) ||
+    rows.some(row => (!row.has_secret && !row.token) ||
       ['agent', 'url'].some(field => issue(rows, row, field)))
 
   function edit(next, address = base) {
@@ -171,9 +128,8 @@ function Editor({ epoch, rest }) {
         onChange: event => {
           const value = event.target.value.trim()
           const next = { ...row, [field]: value }
-          if (field === 'agent' && value !== row.agent) {
-            next.token = ''
-            next.token_status = null
+          if (field === 'agent') {
+            next.has_secret = saved.rows.some(item => item.id === row.id && item.agent === value && item.has_secret)
           }
           edit(rows.map(item => item === row ? next : item))
         }
@@ -197,7 +153,7 @@ function Editor({ epoch, rest }) {
     h('div', { style: bar },
       h('h2', { style: { fontSize: 17, fontWeight: 600, marginRight: 'auto' } }, 'Async agents'),
       h(Button, { type: 'button', variant: 'outline', disabled: saving,
-        onClick: () => edit([...rows, { id: nextId.current++, agent: '', url: '', token: '', token_status: null, fresh: true }])
+        onClick: () => edit([...rows, { id: nextId.current++, agent: '', url: '', token: '', has_secret: false, fresh: true }])
       }, '+ Add agent')
     ),
     !rows.length && h('p', { style: muted }, 'Add an agent that supports A2A task push notifications.'),
@@ -208,9 +164,16 @@ function Editor({ epoch, rest }) {
         input(row, 'agent', 'Agent name', 'researcher'),
         input(row, 'url', 'A2A agent URL', 'https://agent.example.org')
       ),
-      h(TokenField, { row, rest, setRows, saving, validName: !issue(rows, row, 'agent'),
-        editToken: token => edit(rows.map(item => item === row ? { ...row, token } : item))
-      }),
+      h('label', { style: { ...stack, gap: 6 } },
+        h('span', null, 'Shared secret'),
+        h(Input, {
+          type: 'password', autoComplete: 'new-password', spellCheck: false, autoCapitalize: 'none',
+          value: row.token, disabled: saving,
+          placeholder: row.has_secret ? 'Leave blank to keep the saved secret' : 'Paste shared secret',
+          onChange: event => edit(rows.map(item =>
+            item === row ? { ...row, token: event.target.value.trim() } : item))
+        })
+      ),
       h('div', { style: { ...bar, justifyContent: 'flex-end' } },
         h(Button, { type: 'button', variant: 'ghost', disabled: saving,
           'aria-label': 'Remove ' + (row.agent || 'agent ' + (i + 1)),
