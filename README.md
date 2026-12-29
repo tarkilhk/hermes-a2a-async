@@ -16,20 +16,21 @@ hermes plugins install tarkilhk/hermes-a2a-async --enable
 
 ## Configure peers
 
-In Hermes Desktop, open the plugin settings for the default profile. Paste a JSON list into **Async peers** and select **Save settings**. Keep just the entries you need.
+Open **Settings → Plugins → A2A Async** on the connection that runs your default profile.
 
-```json
-[
-  {"agent": "researcher", "route": "research-result"},
-  {"agent": "reviewer", "route": "review-result"}
-]
-```
+1. Click **+ Add agent** and enter the name of a native A2A agent.
+2. Check the suggested webhook route. For example, `researcher` suggests `researcher-result`. Edit the route to match your webhook.
+3. Add any other agents, then click **Save changes**. You can edit or remove rows and discard unsaved changes.
+
+The form uses the existing `peers` list. Version 0.2.0 entries appear automatically. Hermes also exposes the raw list on the **Agent settings** subpage.
+
+The editor ships with the plugin as its **Desktop UI** component. If you only see the raw field after updating a remote agent, use **Install from Git** with `https://github.com/tarkilhk/hermes-a2a-async` and select **Desktop UI**. Enable it and open the main **A2A Async** page.
 
 Each `agent` must match a native `a2a_agents` name and each `route` must match a dedicated signed webhook. Names are case-sensitive, start with a letter or digit and allow up to 64 ASCII letters, digits, dots, underscores and hyphens. Duplicate agents or routes invalidate the list. An empty list disables new delegations.
 
-**Upgrading from 0.1.0** — The `peers` list replaces the individual `agent` and `route` settings. Drain pending work and disable incoming routes before updating. Enter your existing pair as one list entry before re-enabling the route. The peer protocol is unchanged.
+**Upgrading from 0.1.0** — The `peers` list replaces the individual `agent` and `route` settings. Drain pending work and disable incoming routes before updating. Add your existing pair in the form before re-enabling the route. The peer protocol is unchanged.
 
-The plugin settings only link names. Configure the native peers and webhooks separately. The complete example below includes the same list in YAML. Merge it into your profile, replace the sample URLs and supply a different bearer token and signing secret for each peer through the gateway environment. Set each peer's fixed result destination to its own `/webhooks/<route>` URL behind a private proxy or tunnel.
+The plugin settings only link names. Configure the native peers and webhooks separately. The example below shows two agents and their corresponding settings in YAML. Merge it into your profile, replace the sample URLs and supply a different bearer token and signing secret for each peer through the gateway environment. Set each peer's fixed result destination to its own `/webhooks/<route>` URL behind a private proxy or tunnel.
 
 ```yaml
 plugins:
