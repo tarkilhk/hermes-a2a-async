@@ -1,9 +1,9 @@
 name: hermes-a2a-async
-version: 0.6.0
+version: 0.7.0
 author: tarkilhk
 license: Apache-2.0 with Commons Clause 1.0
 homepage: https://github.com/tarkilhk/hermes-a2a-async
-description: Delegate A2A tasks with per-task push credentials and resume the originating Hermes chat.
+description: Send a task to another agent and receive the reply in the original Hermes chat.
 requires_hermes: ">=1.1.2"
 config_schema:
   callback_base_url:

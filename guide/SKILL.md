@@ -1,9 +1,9 @@
 ---
 name: async
-description: Delegate read-only work to a configured asynchronous A2A peer and handle its report.
+description: Delegate work to a configured asynchronous A2A peer and handle its report.
 ---
 
-Use delegate_async for long read-only tasks. Call it without arguments to list configured async
+Use delegate_async for asynchronous tasks. The receiving agent uses its normal permissions and approval rules. Call it without arguments to list configured async
 agents when needed. Choose one agent per request. If the intended peer is unclear, ask the user.
 Send only the minimum context the peer needs. Keep credentials and private conversation IDs out.
 Report acceptance with the agent name and request ID, then let the user continue. The report arrives automatically.

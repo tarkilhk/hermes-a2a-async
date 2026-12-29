@@ -25,15 +25,15 @@ function validOrigin(value, agent = false) {
 
 function issue(rows, row, field) {
   const value = row[field]
-  if (!value) return field === 'callback_base_url' ? '' : 'Required'
+  if (!value) return 'Required'
   if (field === 'agent') {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(value)) return 'Start with a letter or digit. Use up to 64 letters, digits, dots, underscores or hyphens.'
-    if (rows.some(other => row !== other && tokenKey(other.agent) === tokenKey(value))) return 'Choose another name. These agents would share a token.'
+    if (rows.some(other => row !== other && tokenKey(other.agent) === tokenKey(value))) return 'Choose another name. These agents would share a secret.'
   } else if (!validOrigin(value, field === 'url')) return 'Use HTTPS or loopback HTTP without a path or trailing slash.'
 }
 
 function addresses(rows) {
-  return rows.map(({ agent, url, callback_base_url }) => ({ agent, url, callback_base_url }))
+  return rows.map(({ agent, url }) => ({ agent, url }))
 }
 
 function TokenField({ row, validName, rest, setRows, saving, editToken }) {
@@ -56,7 +56,7 @@ function TokenField({ row, validName, rest, setRows, saving, editToken }) {
 
   if (status === 'failed') {
     return h('div', { style: bar },
-      h('span', { role: 'alert', style: warning }, 'Could not check the bearer token.'),
+      h('span', { role: 'alert', style: warning }, 'Could not check the shared secret.'),
       h(Button, { type: 'button', variant: 'outline', onClick: () =>
         setRows(rows => rows.map(item => item.id === id ? { ...item, token_status: null } : item))
       }, 'Retry'))
@@ -64,16 +64,16 @@ function TokenField({ row, validName, rest, setRows, saving, editToken }) {
   const managed = status === 'managed'
   const stored = status === 'saved'
   const placeholder = !validName ? 'Enter the agent name first' : !status ? 'Checking…' :
-    managed || stored ? 'Already configured' : 'Paste bearer token'
+    managed || stored ? 'Already configured' : 'Paste shared secret'
   return h('label', { style: { ...stack, gap: 6 } },
-    h('span', null, 'Bearer token'),
+    h('span', null, 'Shared secret'),
     h(Input, {
       type: 'password', autoComplete: 'new-password', spellCheck: false, autoCapitalize: 'none',
       value: row.token, placeholder, disabled: saving || !validName || !status || managed,
       onChange: event => editToken(event.target.value.trim())
     }),
     validName && status && h('span', { style: muted }, managed ? 'Provided by the gateway.' :
-      stored ? 'Leave blank to keep the saved token.' : 'Hermes saves this token in the default profile.')
+      stored ? 'Leave blank to keep the saved secret.' : 'Hermes saves this secret in the default profile.')
   )
 }
 
@@ -124,7 +124,7 @@ function Editor({ epoch, rest }) {
   const invalid = ((base || rows.length) && !validOrigin(base)) ||
     rows.some(row => !row.token_status || row.token_status === 'failed' ||
       (row.token_status === 'missing' && !row.token) ||
-      ['agent', 'url', 'callback_base_url'].some(field => issue(rows, row, field)))
+      ['agent', 'url'].some(field => issue(rows, row, field)))
 
   function edit(next, address = base) {
     setRows(next)
@@ -191,13 +191,13 @@ function Editor({ epoch, rest }) {
       ),
       h('p', { style: base && !validOrigin(base) ? warning : { ...muted, overflowWrap: 'anywhere' } },
         !base ? 'Enter the address remote agents use to reach Hermes. The receiver listens on 127.0.0.1:8644.' :
-          validOrigin(base) ? 'Each task gets a temporary token for ' + base + '/a2a/notifications' :
+          validOrigin(base) ? 'Agents send replies to ' + base + '/a2a/notifications' :
             'Use HTTPS or loopback HTTP without a path or trailing slash.')
     ),
     h('div', { style: bar },
       h('h2', { style: { fontSize: 17, fontWeight: 600, marginRight: 'auto' } }, 'Async agents'),
       h(Button, { type: 'button', variant: 'outline', disabled: saving,
-        onClick: () => edit([...rows, { id: nextId.current++, agent: '', url: '', token: '', token_status: null, callback_base_url: '', fresh: true }])
+        onClick: () => edit([...rows, { id: nextId.current++, agent: '', url: '', token: '', token_status: null, fresh: true }])
       }, '+ Add agent')
     ),
     !rows.length && h('p', { style: muted }, 'Add an agent that supports A2A task push notifications.'),
@@ -211,11 +211,7 @@ function Editor({ epoch, rest }) {
       h(TokenField, { row, rest, setRows, saving, validName: !issue(rows, row, 'agent'),
         editToken: token => edit(rows.map(item => item === row ? { ...row, token } : item))
       }),
-      h('div', { style: { ...bar, alignItems: 'flex-start' } },
-        h('details', { style: { flex: '1 1 230px' }, open: Boolean(row.callback_base_url) || undefined },
-          h('summary', { style: { cursor: 'pointer', padding: '6px 0', fontSize: 13 } }, 'Override callback address'),
-          input(row, 'callback_base_url', 'Callback base URL for this agent', base || 'Use default')
-        ),
+      h('div', { style: { ...bar, justifyContent: 'flex-end' } },
         h(Button, { type: 'button', variant: 'ghost', disabled: saving,
           'aria-label': 'Remove ' + (row.agent || 'agent ' + (i + 1)),
           onClick: () => edit(rows.filter(item => item !== row))

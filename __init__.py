@@ -22,6 +22,13 @@ class Runtime:
     ledger: Ledger
     ready: bool = False
 
+    def secrets(self):
+        return {
+            name: secret
+            for name, (_, secret, _) in configured(self.ctx.services.settings).items()
+            if secret.strip() and "${" not in secret
+        }
+
     def wake(self, key=None):
         if rows := self.ledger.pending(key):
             self.ctx.spawn(recover(self.ctx.services, self.ledger, rows))
@@ -61,9 +68,7 @@ def origin(value, *, agent=False):
                 or (
                     agent
                     and url.port
-                    and re.fullmatch(
-                        r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?", url.hostname
-                    )
+                    and re.fullmatch(r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?", url.hostname)
                 )
             )
         ):
@@ -99,13 +104,13 @@ def configured(settings):
     for row in agents:
         if (
             not isinstance(row, dict)
-            or set(row) != {"agent", "url", "token", "callback_base_url"}
+            or set(row) != {"agent", "url", "token"}
             or not all(isinstance(v, str) for v in row.values())
             or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}", row["agent"])
             or row["agent"] in peers
         ):
             raise ValueError("Invalid or duplicate async agent.")
-        base = origin(row["callback_base_url"] or settings.get("callback_base_url"))
+        base = origin(settings.get("callback_base_url"))
         peers[row["agent"]] = (
             origin(row["url"], agent=True),
             row["token"],
@@ -123,7 +128,7 @@ def delegate_async(
     retry_id: str = "",
 ) -> dict:
     """Call without arguments to list async agents. Provide agent and task to delegate
-    read-only work. Report acceptance and wait for an automatic result in this chat.
+    work under the remote agent’s normal permissions. Report acceptance and wait for an automatic result in this chat.
     Use the same agent for a follow_up_to on a delivered request or a retry_id on
     an uncertain send. Omit task when retrying."""
     runtime = _active.get(ctx.services.profile_home)
@@ -154,13 +159,13 @@ def delegate_async(
         if task and (bearer in task or ctx.services.redaction.redact(task) != task):
             return {"error": "Remove sensitive data before delegating."}
         url = agent_origin(url)
-        key, message, token = runtime.ledger.prepare(
+        key, message = runtime.ledger.prepare(
             agent, url, callback, ctx.session_id, task, follow_up_to, retry_id
         )
     except ValueError as exc:
         return {"error": str(exc)}
     try:
-        status, task_id = transport.send(url, bearer, key, message, callback, token)
+        status, task_id = transport.send(url, bearer, key, message, callback)
     except transport.DiscoveryError:
         if not retry_id:
             runtime.ledger.sent(key, "rejected")
@@ -171,7 +176,7 @@ def delegate_async(
     except Exception as exc:  # An acknowledgement can be lost after durable acceptance.
         log.warning("Unconfirmed A2A send %s (%s)", key, type(exc).__name__)
         status, task_id = "uncertain", None
-    # A failed retry cannot revoke a grant the peer may already hold.
+    # The first send may already have been accepted.
     if retry_id and status == "rejected":
         status = "uncertain"
     return {"request_id": key, "status": runtime.ledger.sent(key, status, task_id)}

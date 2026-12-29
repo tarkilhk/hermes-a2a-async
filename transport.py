@@ -37,11 +37,8 @@ def endpoint(origin, card):
     raise ValueError("No same-origin A2A 1.0 JSON-RPC endpoint.")
 
 
-def request(key, message, callback, token, tenant=None):
-    config = {
-        "url": callback,
-        "authentication": {"scheme": "Bearer", "credentials": token},
-    }
+def request(key, message, callback, tenant=None):
+    config = {"url": callback}
     params = {
         "message": {
             "messageId": key,
@@ -74,7 +71,7 @@ def read_json(response):
     return json.loads(raw.decode("utf-8"))
 
 
-def send(origin, bearer, key, message, callback, token):
+def send(origin, bearer, key, message, callback):
     # Credentials never enter a model-visible tool call, URL, proxy or redirect.
     headers = {
         "Authorization": "Bearer " + bearer,
@@ -97,7 +94,7 @@ def send(origin, bearer, key, message, callback, token):
             AttributeError,
         ) as exc:
             raise DiscoveryError() from exc
-        body = request(key, message, callback, token, tenant)
+        body = request(key, message, callback, tenant)
         with client.stream("POST", url, json=body) as response:
             if response.status_code in (400, 401, 403, 404, 405, 413, 415, 422):
                 return "rejected", None
@@ -122,13 +119,10 @@ def send(origin, bearer, key, message, callback, token):
 
 def receiver(runtime):
     async def receive(request):
-        auth = request.headers.getall("Authorization", [])
-        match = (
-            re.fullmatch(r"(?i:Bearer) ([A-Za-z0-9_-]{43})", auth[0])
-            if len(auth) == 1
-            else None
-        )
-        if not match:
+        signatures = request.headers.getall("X-A2A-Signature", [])
+        if len(signatures) != 1 or not re.fullmatch(
+            r"sha256=[0-9a-f]{64}", signatures[0]
+        ):
             return web.Response(status=401)
         if (
             request.content_type != "application/a2a+json"
@@ -137,7 +131,9 @@ def receiver(runtime):
             return web.Response(status=415)
         try:
             body = await asyncio.wait_for(request.read(), timeout=10)
-            key = await asyncio.to_thread(runtime.ledger.receive, match[1], body)
+            key = await asyncio.to_thread(
+                runtime.ledger.receive, signatures[0], body, runtime.secrets()
+            )
         except Refusal as exc:
             return web.Response(status=exc.status)
         except TimeoutError:

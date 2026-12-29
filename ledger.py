@@ -1,8 +1,8 @@
-"""Durable task identities and one-shot callback grants. No network I/O in transactions."""
+"""Task tracking and authenticated reply delivery. No network I/O in transactions."""
 
 import hashlib
 import json
-import secrets
+import hmac
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -78,13 +78,13 @@ def parse_report(event):
 class Ledger:
     def __init__(self, directory):
         directory.mkdir(mode=0o700, exist_ok=True, parents=True)
-        self.path = directory / "push.sqlite3"
+        self.path = directory / "tasks.sqlite3"
         self.path.touch(mode=0o600, exist_ok=True)
         with self.open() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS requests (
                 id TEXT PRIMARY KEY, agent TEXT NOT NULL, origin TEXT NOT NULL,
                 session TEXT NOT NULL, callback TEXT NOT NULL, request TEXT,
-                status TEXT NOT NULL, token TEXT, token_hash BLOB UNIQUE,
+                status TEXT NOT NULL,
                 expires INTEGER NOT NULL, task_id TEXT, report TEXT, report_hash BLOB
             )""")
         self.expire()
@@ -102,9 +102,8 @@ class Ledger:
     def expire(self):
         with self.open() as db:
             db.execute(
-                """UPDATE requests SET token=NULL, token_hash=NULL, request=NULL,
-                status=CASE WHEN status IN ('accepted','uncertain') THEN 'expired' ELSE status END
-                WHERE expires<=? AND token_hash IS NOT NULL""",
+                """UPDATE requests SET request=NULL, status='expired'
+                WHERE expires<=? AND status IN ('accepted','uncertain')""",
                 (time.time(),),
             )
 
@@ -127,7 +126,7 @@ class Ledger:
                         raise ValueError(
                             "Retry an unexpired uncertain request from this chat without changing it."
                         )
-                    return retry_id, row["request"], row["token"]
+                    return retry_id, row["request"]
                 if not row or row["status"] != "delivered":
                     raise ValueError("Follow up on a delivered request from this chat.")
             if not task.strip() or len(task.encode()) > 8192:
@@ -136,12 +135,11 @@ class Ledger:
             if follow_up_to:
                 body["follow_up_to"] = follow_up_to
             key = str(uuid4())
-            token = secrets.token_urlsafe(32)
             message = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
             db.execute(
                 """INSERT INTO requests
-                (id,agent,origin,session,callback,request,status,token,token_hash,expires)
-                VALUES (?,?,?,?,?,?,'uncertain',?,?,?)""",
+                (id,agent,origin,session,callback,request,status,expires)
+                VALUES (?,?,?,?,?,?,'uncertain',?)""",
                 (
                     key,
                     agent,
@@ -149,21 +147,18 @@ class Ledger:
                     session,
                     callback,
                     message,
-                    token,
-                    digest(token),
                     int(time.time()) + LIFETIME,
                 ),
             )
-            return key, message, token
+            return key, message
 
     def sent(self, key, status, task_id=None):
         with self.open() as db:
             if status != "uncertain":
                 db.execute(
-                    """UPDATE requests SET status=?, task_id=?, token=NULL, request=NULL,
-                    token_hash=CASE WHEN ?='rejected' THEN NULL ELSE token_hash END
+                    """UPDATE requests SET status=?, task_id=?, request=NULL
                     WHERE id=? AND status='uncertain'""",
-                    (status, task_id, status, key),
+                    (status, task_id, key),
                 )
             # A callback may have committed before the acknowledgement reached us.
             current = db.execute(
@@ -175,23 +170,32 @@ class Ledger:
                 else current
             )
 
-    def receive(self, token, body):
+    def receive(self, signature, body, secrets):
+        try:
+            event = json.loads(body.decode("utf-8"))
+            key = event["task"]["contextId"]
+            if not isinstance(key, str):
+                raise ValueError()
+        except (KeyError, TypeError, ValueError, RecursionError):
+            raise Refusal(400) from None
         with self.open() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
-                "SELECT * FROM requests WHERE token_hash=? AND expires>?",
-                (digest(token), time.time()),
+                "SELECT * FROM requests WHERE id=? AND expires>?",
+                (key, time.time()),
             ).fetchone()
-            if not row:
+            secret = secrets.get(row["agent"]) if row else None
+            if not secret or not hmac.compare_digest(
+                signature,
+                "sha256=" + hmac.digest(secret.encode(), body, "sha256").hex(),
+            ):
                 raise Refusal(401)
             try:
-                key, task_id, report = parse_report(json.loads(body.decode("utf-8")))
+                _, task_id, report = parse_report(event)
             except (KeyError, TypeError, ValueError, RecursionError):
                 raise Refusal(400) from None
-            if token in report:
+            if secret in report:
                 raise Refusal(400)
-            if key != row["id"]:
-                raise Refusal(403)
             # Until the acknowledgement arrives the only predictable task ID
             # is the request UUID. Other peers must retry after acknowledgement.
             if task_id != (row["task_id"] or key):
@@ -204,7 +208,7 @@ class Ledger:
                 raise Refusal(409)
             db.execute(
                 """UPDATE requests SET report=?, report_hash=?, status='pending',
-                request=NULL, token=NULL, task_id=? WHERE id=?""",
+                request=NULL, task_id=? WHERE id=?""",
                 (report, digest(report), task_id, key),
             )
             return key

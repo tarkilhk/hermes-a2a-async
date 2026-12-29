@@ -14,7 +14,6 @@ def agent(name):
     return {
         "agent": name,
         "url": "https://agent.example.org",
-        "callback_base_url": "",
         "token": "",
     }
 
@@ -36,7 +35,6 @@ a2a_agents:
   external: {url: 'https://example.org'}
 """)
         self.bot, self.other = agent("bot"), agent("other.test")
-        self.other["callback_base_url"] = "http://127.0.0.1:9999"
         env = {"HERMES_HOME": tmp.name, "BOT_A2A_BEARER": "private-value-managed"}
         self.other["token"] = "private-value-pasted"
         self.enterContext(patch.dict(os.environ, env))

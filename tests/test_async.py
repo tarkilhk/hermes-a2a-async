@@ -1,4 +1,5 @@
 import asyncio
+import hmac
 import importlib.util
 import json
 import sys
@@ -38,13 +39,11 @@ class AsyncTests(unittest.TestCase):
                         "agent": "researcher",
                         "url": "https://agent.example.org",
                         "token": "test-agent-token",
-                        "callback_base_url": "",
                     },
                     {
                         "agent": "reviewer",
                         "url": "https://other.example.org",
                         "token": "test-other-token",
-                        "callback_base_url": "https://gateway.example.org",
                     },
                 ],
             },
@@ -75,8 +74,9 @@ class AsyncTests(unittest.TestCase):
         return plugin.delegate_async(self.ctx, "researcher", task, **kw)
 
     def receive(self, key, **kw):
-        token = next(c.args[-1] for c in self.call.call_args_list if c.args[2] == key)
-        return self.db.receive(token, event(key, **kw))
+        secret = next(c.args[1] for c in self.call.call_args_list if c.args[2] == key)
+        body = event(key, **kw)
+        return self.db.receive(sign(secret, body), body, self.runtime.secrets())
 
     def test_discovery_and_permissions(self):
         self.assertEqual(
@@ -121,7 +121,7 @@ class AsyncTests(unittest.TestCase):
         self.assertEqual(self.ask()["status"], "accepted")
         self.assertEqual(self.call.call_args.args[0], "http://127.0.0.1:9000")
         self.assertEqual(
-            self.call.call_args.args[-2], "http://127.0.0.1:9988/a2a/notifications"
+            self.call.call_args.args[-1], "http://127.0.0.1:9988/a2a/notifications"
         )
 
     def test_two_peers_return_out_of_order(self):
@@ -129,14 +129,15 @@ class AsyncTests(unittest.TestCase):
         self.ctx.session_id = "B"
         second = plugin.delegate_async(self.ctx, "reviewer", "Review")["request_id"]
         calls = self.call.call_args_list
-        self.assertEqual(calls[0].args[-2], "http://127.0.0.1:9988/a2a/notifications")
-        self.assertEqual(
-            calls[1].args[-2], "https://gateway.example.org/a2a/notifications"
-        )
-        self.assertNotEqual(calls[0].args[-1], calls[1].args[-1])
+        self.assertEqual(calls[0].args[-1], "http://127.0.0.1:9988/a2a/notifications")
+        self.assertEqual(calls[1].args[-1], "http://127.0.0.1:9988/a2a/notifications")
         with self.assertRaises(plugin.ledger.Refusal) as err:
-            self.db.receive(calls[1].args[-1], event(first))
-        self.assertEqual(err.exception.status, 403)
+            self.db.receive(
+                sign(calls[1].args[1], event(first)),
+                event(first),
+                self.runtime.secrets(),
+            )
+        self.assertEqual(err.exception.status, 401)
         self.receive(second)
         self.receive(first)
         saved = plugin.Ledger(self.home).pending()
@@ -170,7 +171,10 @@ class AsyncTests(unittest.TestCase):
     def test_replay_and_expiry(self):
         key = self.ask()["request_id"]
         with self.db.open() as db:
-            self.assertIsNone(db.execute("SELECT token FROM requests").fetchone()[0])
+            self.assertNotIn(
+                "test-agent-token",
+                str(dict(db.execute("SELECT * FROM requests").fetchone())),
+            )
         self.receive(key)
         self.db.finish(key, "delivered")
         self.assertIsNone(self.receive(key))
@@ -198,26 +202,21 @@ class AsyncTests(unittest.TestCase):
     def test_no_credential_in_report(self):
         key = self.ask()["request_id"]
         with self.assertRaises(plugin.ledger.Refusal):
-            self.receive(key, summary=self.call.call_args.args[-1])
+            self.receive(key, summary=self.call.call_args.args[1])
         self.assertFalse(self.db.pending())
 
     def test_protocol_examples(self):
         import re
 
         text = Path(__file__).resolve().parents[1].joinpath("PROTOCOL.md").read_text()
-        send, ack, callback = map(
-            json.loads, re.findall(r"```json\n(.*?)\n```", text, re.S)
-        )
+        blocks = re.findall(r"```json\n(.*?)\n```", text, re.S)
+        send, ack, callback = map(json.loads, blocks)
+        self.assertIn(sign("example-shared-secret", blocks[2].encode()), text)
         key = send["params"]["message"]["contextId"]
-        cred = send["params"]["configuration"]["taskPushNotificationConfig"][
-            "authentication"
-        ]["credentials"]
-        self.assertRegex(cred, r"^[A-Za-z0-9_-]{43}$")
         sent = plugin.transport.request(
             key,
             '{"task":"Why did the nightly backup fail?"}',
             "https://gateway.example.org/a2a/notifications",
-            cred,
         )
         self.assertEqual({**sent, "id": send["id"]}, send)
         self.assertEqual(ack["id"], send["id"])
@@ -227,7 +226,7 @@ class AsyncTests(unittest.TestCase):
 
     def test_early_report_beats_timeout(self):
         def early(*args):
-            self.db.receive(args[-1], event(args[2]))
+            self.receive(args[2])
             raise TimeoutError()
 
         self.call.side_effect = early
@@ -253,11 +252,11 @@ class AsyncTests(unittest.TestCase):
             json.loads(self.call.call_args.args[3]),
             {"task": "host A", "follow_up_to": key},
         )
-        self.assertNotEqual(
-            self.call.call_args_list[0].args[-1], self.call.call_args.args[-1]
+        self.assertEqual(
+            self.call.call_args_list[0].args[1], self.call.call_args.args[1]
         )
 
-    def test_rejection_revokes_grant(self):
+    def test_rejected_task_cannot_receive_a_reply(self):
         self.call.side_effect = None
         self.call.return_value = ("rejected", None)
         result = self.ask()
@@ -323,6 +322,10 @@ class AsyncTests(unittest.TestCase):
         self.assertTrue(first.kwargs["queued"] and first.kwargs["automatic"])
 
 
+def sign(secret, body):
+    return "sha256=" + hmac.new(secret.encode(), body, "sha256").hexdigest()
+
+
 def event(key, task_id=None, state="TASK_STATE_COMPLETED", **data):
     return json.dumps(
         {
@@ -349,7 +352,11 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         ledger = plugin.Ledger(Path(tmp))
         accepted = []
-        runtime = SimpleNamespace(ledger=ledger, wake=accepted.append)
+        runtime = SimpleNamespace(
+            ledger=ledger,
+            wake=accepted.append,
+            secrets=lambda: {"agent": "sample-shared-secret"},
+        )
         listener = await self.enterAsyncContext(
             TestServer(plugin.transport.receiver(runtime))
         )
@@ -393,16 +400,21 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         app.router.add_post("/a2a", rpc)
         peer = await self.enterAsyncContext(TestServer(app))
         origin = str(peer.make_url("/")).rstrip("/")
-        key, message, token = ledger.prepare(
+        key, message = ledger.prepare(
             "agent", origin, callback, "local-private-chat", "inspect", "", ""
         )
         status, remote_id = await asyncio.to_thread(
-            plugin.transport.send, origin, "auth", key, message, callback, token
+            plugin.transport.send,
+            origin,
+            "sample-shared-secret",
+            key,
+            message,
+            callback,
         )
         self.assertEqual((status, remote_id), ("accepted", key))
         ledger.sent(key, status, remote_id)
         headers, msg = seen[0]
-        self.assertEqual(headers["Authorization"], "Bearer auth")
+        self.assertEqual(headers["Authorization"], "Bearer sample-shared-secret")
         self.assertEqual(headers["A2A-Version"], "1.0")
         self.assertEqual(msg["method"], "SendMessage")
         self.assertNotIn("local-private-chat", json.dumps(msg))
@@ -412,22 +424,27 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
                 "returnImmediately": True,
                 "taskPushNotificationConfig": {
                     "url": callback,
-                    "authentication": {"scheme": "Bearer", "credentials": token},
                 },
             },
         )
-        self.assertNotIn(token, json.dumps(msg["params"]["message"]))
+        self.assertNotIn("sample-shared-secret", json.dumps(msg))
         async with ClientSession() as client:
 
-            async def post(body, cred=token, ctype="application/a2a+json"):
-                async with client.post(
-                    callback,
-                    headers={"Content-Type": ctype, "Authorization": "Bearer " + cred},
-                    data=body,
-                ) as resp:
+            async def post(body, signature=None, ctype="application/a2a+json"):
+                headers = {"Content-Type": ctype}
+                if signature != "":
+                    headers["X-A2A-Signature"] = signature or sign(
+                        "sample-shared-secret", body
+                    )
+                async with client.post(callback, headers=headers, data=body) as resp:
                     return resp.status
 
-            self.assertEqual(await post(event(key), "x" * 43), 401)
+            self.assertEqual(await post(event(key), ""), 401)
+            self.assertEqual(await post(event(key), sign("wrong", event(key))), 401)
+            self.assertEqual(
+                await post(event(key) + b" ", sign("sample-shared-secret", event(key))),
+                401,
+            )
             self.assertEqual(await post(event(key), ctype="application/json"), 415)
             self.assertEqual(await post(b"x" * 17000), 413)
             self.assertEqual(await post(b"{"), 400)

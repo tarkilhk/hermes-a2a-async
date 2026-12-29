@@ -1,4 +1,4 @@
-"""Default-profile Desktop editor. Bearer tokens are write-only."""
+"""Default-profile Desktop editor. Shared secrets are write-only."""
 
 import hashlib
 import re
@@ -15,7 +15,7 @@ router = APIRouter()
 settings_lock = Lock()
 PLUGIN = "hermes-a2a-async"
 SETTINGS = f"plugins.entries.{PLUGIN}.settings"
-FIELDS = {"agent", "url", "callback_base_url", "token"}
+FIELDS = {"agent", "url", "token"}
 
 
 def require(ok, message):
@@ -107,12 +107,10 @@ def validate(base, rows):
         )
         key = variable(row["agent"])
         require(
-            key not in variables, "Choose distinct agent names for separate tokens."
+            key not in variables, "Choose distinct agent names for separate secrets."
         )
         variables.add(key)
         check_origin(row["url"], agent=True)
-        if row["callback_base_url"]:
-            check_origin(row["callback_base_url"])
 
 
 def snapshot():
@@ -134,7 +132,6 @@ def snapshot():
             {
                 "agent": row["agent"],
                 "url": row["url"],
-                "callback_base_url": row["callback_base_url"],
                 "token_status": token_status(key),
             }
         )
@@ -173,15 +170,15 @@ def update(body):
         status = token_status(key)
         token = row["token"]
         if token:
-            require(status != "managed", "This token is provided by the gateway.")
+            require(status != "managed", "This secret is provided by the gateway.")
             require(
                 re.fullmatch(r"[a-zA-Z0-9._~+/-]+=*", token),
-                "Enter the bearer token alone, without a prefix or spaces.",
+                "Enter the shared secret alone, without a prefix or spaces.",
             )
             writes[key] = token
         else:
             require(
-                status != "missing", "Enter a bearer token for each unconfigured agent."
+                status != "missing", "Enter a shared secret for each unconfigured agent."
             )
         row["token"] = "${" + key + "}"
     changes = {SETTINGS + ".callback_base_url": base, SETTINGS + ".agents": rows}
@@ -227,5 +224,5 @@ def persist(store, version, changes, writes):
             ) from None
         raise HTTPException(
             409,
-            "Hermes could not save the settings. Check the token and profile permissions.",
+            "Hermes could not save the settings. Check the shared secret and profile permissions.",
         ) from None
