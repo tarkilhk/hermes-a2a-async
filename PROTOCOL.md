@@ -1,38 +1,56 @@
-# Async peer contract v1
+# Async investigation contract v2
 
-The native Hermes A2A client makes the request. The peer returns a working task promptly and later sends a report to a fixed, signed webhook. This profile uses A2A 1.0 JSON-RPC for dispatch and a custom result format. It does not register standard A2A push notifications.
+This is a narrow profile of [A2A 1.0](https://a2a-protocol.org/latest/specification/). Hermes sends a task with an inline push configuration. The peer accepts durably, then posts one final Task or input request. No model handles callback credentials. All values in these examples are fictitious.
 
-## 1. Accept a request
+## Discovery
 
-Serve an Agent Card at `GET /.well-known/agent-card.json` advertising a same-origin JSONRPC interface at version 1.0. Require the configured bearer token for the private peer. Expect an authenticated POST at the advertised RPC path with `A2A-Version: 1.0` and JSON like this.
+Authenticate both requests with the operator-provisioned `Authorization: Bearer <agent-token>`. Use TLS or a private loopback tunnel. Hermes requests `GET /.well-known/agent-card.json` on the configured origin. Advertise `capabilities.pushNotifications: true` and an entry in `supportedInterfaces` with `protocolBinding: "JSONRPC"`, `protocolVersion: "1.0"` and an absolute same-origin URL. The client never follows redirects. An interface tenant, if present, is copied to both params and the push configuration.
+
+## SendMessage
+
+POST to the advertised RPC URL with `Content-Type: application/json` and `A2A-Version: 1.0`.
 
 ```json
 {
   "jsonrpc": "2.0",
-  "id": "task-835ca7c32b354241",
+  "id": "2501da9c01424d4f8bc7c9f7ccdcbead",
   "method": "SendMessage",
   "params": {
     "message": {
-      "role": "ROLE_USER",
-      "messageId": "60fc9086cb1b4ce7a23bbcb07956da86",
+      "messageId": "1ad57bb8-70d9-422c-bd76-a98c32e92aac",
       "contextId": "1ad57bb8-70d9-422c-bd76-a98c32e92aac",
+      "role": "ROLE_USER",
       "parts": [{"mediaType":"text/plain","text":"{\"task\":\"Why did the nightly backup fail?\"}"}]
+    },
+    "configuration": {
+      "returnImmediately": true,
+      "taskPushNotificationConfig": {
+        "url": "https://gateway.example.org/a2a/notifications",
+        "authentication": {
+          "scheme": "Bearer",
+          "credentials": "EXAMPLE_0000000000000000000000000000000000A"
+        }
+      }
     }
   }
 }
 ```
 
-Parse the one text part as JSON. Accept a nonblank `task` of up to 8192 UTF-8 bytes and optionally `follow_up_to` with a previous request UUID. Reject unknown fields. The configured sender and `params.message.contextId` together identify a request. Hermes regenerates the RPC and message IDs on a retry.
+The single text part is serialized JSON with a nonblank `task` (up to 8192 UTF-8 bytes) and optionally `follow_up_to` (the earlier request UUID). A follow-up gets a new request UUID and callback grant. Continue only a finished parent from the same authenticated sender. Reject unknown task fields, including any callback or chat selectors in the text.
 
-Persist before replying. Echo the RPC ID, use a stable peer task ID, and preserve the supplied context ID.
+The push URL must match an exact allowlist entry for this authenticated sender. Reject credentials in URLs, redirects, unexpected schemes, query strings, fragments, alternate paths and unapproved destinations. Do not derive destinations from task text. The callback credential is 32 random bytes encoded as 43 unpadded base64url characters. Keep it in private service state only. Never log request bodies or authorization headers or pass transport configuration to a worker.
+
+## Acknowledgement
+
+Persist before responding. Echo the JSON-RPC ID and the original context. Use the request UUID as the Task ID so a callback can arrive before, or instead of, a successful acknowledgement.
 
 ```json
 {
   "jsonrpc": "2.0",
-  "id": "task-835ca7c32b354241",
+  "id": "2501da9c01424d4f8bc7c9f7ccdcbead",
   "result": {
     "task": {
-      "id": "investigation-42",
+      "id": "1ad57bb8-70d9-422c-bd76-a98c32e92aac",
       "contextId": "1ad57bb8-70d9-422c-bd76-a98c32e92aac",
       "status": {"state": "TASK_STATE_WORKING"}
     }
@@ -40,48 +58,33 @@ Persist before replying. Echo the RPC ID, use a stable peer task ID, and preserv
 }
 ```
 
-Replay the original acceptance for an identical retry. If already complete, also resend the saved report. Reject conflicting content under a reused key with a JSON-RPC error. Do not start another investigation. A new question uses a fresh context UUID and a text part containing, for example, the following object serialized as a string.
+Deduplicate by authenticated sender and context UUID. Retries change the RPC ID only. Never let a retry replace the task, parent, notification URL or credential. Return the existing acceptance for an identical retry and requeue the saved notification if finished. Reject conflicting submissions. A peer using a different Task ID must wait for acknowledgement before delivery. Without an acknowledgement Hermes cannot authenticate that ID and responds with 503 until a retry confirms it.
 
-```json
-{"task":"Check the previous night too.","follow_up_to":"1ad57bb8-70d9-422c-bd76-a98c32e92aac"}
-```
+## Push
 
-Require the same authenticated sender and an existing finished parent. Continue the same remote investigation with serialized access. Never accept a destination, credentials or a local Hermes session selector from the task.
-
-## 2. Return one report
-
-Persist a compact JSON object of at most 8192 UTF-8 bytes. POST those bytes with `Content-Type: application/json` to the configured webhook. The result uses snake case. Include exactly the fields shown.
+POST to the registered URL with `Content-Type: application/a2a+json` and `Authorization: Bearer <credentials from this task's push configuration>`. Use a StreamResponse containing a single Task. The result is a structured data part in the status message.
 
 ```json
 {
-  "context_id": "1ad57bb8-70d9-422c-bd76-a98c32e92aac",
-  "outcome": "completed",
-  "summary": "The backup stopped when its destination ran out of space.",
-  "evidence": ["The write failed with ENOSPC at 02:11 UTC."]
+  "task": {
+    "id": "1ad57bb8-70d9-422c-bd76-a98c32e92aac",
+    "contextId": "1ad57bb8-70d9-422c-bd76-a98c32e92aac",
+    "status": {
+      "state": "TASK_STATE_COMPLETED",
+      "message": {
+        "messageId": "5245755e-9b77-4759-a576-97c24cba44c3",
+        "role": "ROLE_AGENT",
+        "parts": [{"data": {"summary":"The backup volume is full.","evidence":["The write failed with ENOSPC."]}}]
+      }
+    }
+  }
 }
 ```
 
-Use `completed` or `failed` with a nonempty summary and an array of evidence strings, which can be empty. For `needs_input`, also include a nonempty `question`. That ends the request. The answer arrives as a follow-up. Omit credentials, raw log dumps and action requests.
+Use `TASK_STATE_COMPLETED` or `TASK_STATE_FAILED` with exactly a nonempty `summary` string and an `evidence` array of strings. For `TASK_STATE_INPUT_REQUIRED`, also include a nonempty `question`. This ends the current request. Hermes maps those states to `completed`, `failed` and `needs_input`. Keep the compact UTF-8 report including `context_id` and `outcome` within 8192 bytes, and the uncompressed notification within 16384 bytes. Exclude raw logs, credentials and action requests.
 
-Sign the exact request body using the separate webhook secret. For example, in Node.js use a Buffer containing the bytes you will actually send.
+## Receipt and recovery
 
-```js
-import { createHmac } from "node:crypto";
+HTTP 202 with `{"status":"accepted"}` confirms durable receipt. HTTP 200 with `{"status":"duplicate"}` confirms the same report was already received. Neither confirms a model response. Keep the notification stable across retries. Retry transport failures, 408, 429 and 5xx with bounded backoff. Stop on other errors and surface a sanitized diagnostic. Invalid or expired credentials get 401, a wrong context gets 403 and conflicting results or known Task IDs get 409.
 
-function headers(secret, body) {
-  const ts = String(Math.floor(Date.now() / 1000));
-  const signature = createHmac("sha256", secret)
-    .update(ts + ".").update(body).digest("hex");
-  return {
-    "Content-Type": "application/json",
-    "X-Webhook-Timestamp": ts,
-    "X-Webhook-Signature-V2": signature
-  };
-}
-```
-
-## 3. Delivery semantics
-
-Keep the same report and sign each attempt with a fresh timestamp. Retry connection failures, timeouts, HTTP 429 and 5xx with bounded exponential backoff across restarts. Treat HTTP 202 with `status=accepted` or HTTP 200 with `status=duplicate` as transport acceptance. Keep the result available for explicit redelivery. Surface other responses for operator inspection. Do not follow redirects.
-
-There is no separate A2A receipt message. The plugin saves a matching report before returning from the dispatch hook. Hermes can also acknowledge an ignored event or accept an ordinary webhook when the plugin is disabled. A 202 alone cannot prove plugin storage or a model reply. The plugin suppresses duplicate results and retries local gateway submission using the same submission ID. Only the original session is eligible.
+The grant expires 24 hours after Hermes creates the request. It can commit only one result. The receiver keeps a digest to acknowledge repeats. Hermes keeps the raw callback token only while dispatch is uncertain, then discards it. The peer must protect its retry copy and expire it. The original local session is selected solely from Hermes's ledger.

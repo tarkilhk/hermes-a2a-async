@@ -1,17 +1,15 @@
 name: hermes-a2a-async
-version: 0.4.0
+version: 0.5.0
 author: tarkilhk
 license: Apache-2.0 with Commons Clause 1.0
 homepage: https://github.com/tarkilhk/hermes-a2a-async
-description: Send work through native A2A and resume the originating Hermes chat when a peer reports back.
+description: Delegate A2A tasks with per-task push credentials and resume the originating Hermes chat.
 requires_hermes: ">=1.1.2"
 config_schema:
-  peers:
-    type: array
-    label: Async peers
-    description: Agent and signed route mappings. Use Settings → Plugins → A2A Async to configure connections.
-    default: []
+  callback_base_url:
+    type: string
+    label: Callback base URL
+    description: The private receiver origin as seen by remote agents.
+    default: ""
 provides_tools:
   - delegate_async
-provides_hooks:
-  - pre_gateway_dispatch

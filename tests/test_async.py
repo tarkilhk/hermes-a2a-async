@@ -1,11 +1,16 @@
+import asyncio
 import importlib.util
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
+
+from aiohttp import ClientSession, web
+from aiohttp.test_utils import TestServer
 
 spec = importlib.util.spec_from_file_location(
     "async_plugin", Path(__file__).resolve().parents[1] / "__init__.py"
@@ -27,12 +32,23 @@ class AsyncTests(unittest.TestCase):
             profile="default",
             process_role="gateway",
             settings={
-                "peers": [
-                    {"agent": "researcher", "route": "results"},
-                    {"agent": "reviewer", "route": "reviews"},
-                ]
+                "callback_base_url": "http://127.0.0.1:9988",
+                "agents": [
+                    {
+                        "agent": "researcher",
+                        "url": "https://agent.example.org",
+                        "token": "test-agent-token",
+                        "callback_base_url": "",
+                    },
+                    {
+                        "agent": "reviewer",
+                        "url": "https://other.example.org",
+                        "token": "test-other-token",
+                        "callback_base_url": "https://gateway.example.org",
+                    },
+                ],
             },
-            tools=MagicMock(),
+            redaction=SimpleNamespace(redact=lambda t: t),
         )
         self.ctx = SimpleNamespace(
             services=services,
@@ -45,11 +61,11 @@ class AsyncTests(unittest.TestCase):
                 services=services, spawn=self.spawned.append, on_cleanup=self.addCleanup
             )
         )
-        self.db = plugin._active[self.home].ledger
-        self.call = services.tools.call
-        self.call.side_effect = lambda name, args: (
-            f"[{args['agent']} · context {args['context_id']} · working]\nOK"
-        )
+        self.runtime = plugin._active[self.home]
+        self.runtime.ready = True
+        self.db = self.runtime.ledger
+        self.call = self.enterContext(patch.object(plugin.transport, "send"))
+        self.call.side_effect = lambda *args: ("accepted", args[2])
 
     def tearDown(self):
         for coro in self.spawned:
@@ -58,152 +74,157 @@ class AsyncTests(unittest.TestCase):
     def ask(self, task="check", **kw):
         return plugin.delegate_async(self.ctx, "researcher", task, **kw)
 
-    def event(self, key, route="results", **updates):
-        report = {
-            "context_id": key,
-            "outcome": "completed",
-            "summary": "done",
-            "evidence": ["sample"],
-        }
-        report.update(updates)
-        return SimpleNamespace(
-            text=json.dumps(report),
-            source_view={"platform": "webhook", "user_id": f"webhook:{route}"},
-        )
+    def receive(self, key, **kw):
+        token = next(c.args[-1] for c in self.call.call_args_list if c.args[2] == key)
+        return self.db.receive(token, event(key, **kw))
 
-    def test_discovery_and_removal(self):
-        self.assertEqual(plugin.delegate_async(self.ctx), {"agents": ["researcher", "reviewer"]})
-        self.ctx.services.settings["peers"].pop(0)
-        self.assertEqual(plugin.delegate_async(self.ctx), {"agents": ["reviewer"]})
+    def test_discovery_and_permissions(self):
+        self.assertEqual(
+            plugin.delegate_async(self.ctx),
+            {"agents": ["researcher", "reviewer"], "receiver_ready": True},
+        )
+        self.assertIn(
+            "error", plugin.delegate_async(self.ctx, "https://example.org", "hello")
+        )
+        self.assertIn("error", self.ask("test-agent-token"))
+        self.runtime.ready = False
         self.assertIn("error", self.ask())
-        self.ctx.services.settings.clear()
-        self.assertEqual(plugin.delegate_async(self.ctx), {"agents": []})
+        self.runtime.ready = True
+        self.ctx.session.platform = "discord"
+        self.assertIn("error", self.ask())
+        self.ctx.session.platform = "local"
+        self.ctx.services.settings["agents"].pop(0)
         self.assertIn("error", self.ask())
         self.call.assert_not_called()
 
     def test_invalid_configuration_blocks_dispatch(self):
-        for peers in (
+        for agents in (
             None,
-            "researcher",
             {},
             [None],
             [{"agent": "a"}],
-            [{"agent": "a", "route": "r", "other": 1}],
-            [{"agent": "a", "route": "bad/path"}],
-            [{"agent": "https://example.org", "route": "results"}],
-            [{"agent": 1, "route": "results"}],
+            self.ctx.services.settings["agents"] * 2,
         ):
-            with self.subTest(peers=peers):
-                self.ctx.services.settings["peers"] = peers
-                self.assertIn("error", plugin.delegate_async(self.ctx))
+            self.ctx.services.settings["agents"] = agents
+            self.assertIn("error", self.ask())
         self.call.assert_not_called()
 
-    def test_ambiguous_bindings_do_not_send_or_admit_reports(self):
-        key = self.ask()["request_id"]
-        for duplicate in (
-            {"agent": "other", "route": "results"},
-            {"agent": "researcher", "route": "other"},
-        ):
-            with self.subTest(duplicate=duplicate):
-                self.ctx.services.settings["peers"].append(duplicate)
-                self.assertIn("error", self.ask())
-                self.assertIsInstance(plugin.on_report(self.ctx, self.event(key)), plugin.Skip)
-                self.assertIsNone(plugin.on_report(self.ctx, self.event(key, "unrelated")))
-                self.ctx.services.settings["peers"].pop()
-        self.call.assert_called_once()
-        self.assertFalse(self.db.pending())
-
-    def test_two_peers_return_out_of_order_to_their_own_chats(self):
+    def test_two_peers_return_out_of_order(self):
         first = self.ask()["request_id"]
         self.ctx.session_id = "B"
-        result = plugin.delegate_async(self.ctx, "reviewer", "Review")
-        self.assertEqual(result["status"], "accepted")
-        second = result["request_id"]
+        second = plugin.delegate_async(self.ctx, "reviewer", "Review")["request_id"]
+        calls = self.call.call_args_list
+        self.assertEqual(calls[0].args[-2], "http://127.0.0.1:9988/a2a/notifications")
         self.assertEqual(
-            [c.args[1]["agent"] for c in self.call.call_args_list],
-            ["researcher", "reviewer"],
+            calls[1].args[-2], "https://gateway.example.org/a2a/notifications"
         )
-        for wrong in [self.event(first, "reviews"), self.event(second, "results")]:
-            self.assertIsInstance(plugin.on_report(self.ctx, wrong), plugin.Skip)
-        self.assertFalse(self.db.pending())
-        self.ctx.services.settings["peers"].reverse()
-        for event in [
-            self.event(second, "reviews"),
-            self.event(first),
-            self.event(second, "reviews"),
-        ]:
-            self.assertIsInstance(plugin.on_report(self.ctx, event), plugin.Skip)
-        self.assertEqual(len(self.spawned), 2)
+        self.assertNotEqual(calls[0].args[-1], calls[1].args[-1])
+        with self.assertRaises(plugin.ledger.Refusal) as err:
+            self.db.receive(calls[1].args[-1], event(first))
+        self.assertEqual(err.exception.status, 403)
+        self.receive(second)
+        self.receive(first)
         saved = plugin.Ledger(self.home).pending()
         self.assertEqual(
             [(r["id"], r["agent"], r["session"]) for r in saved],
             [(first, "researcher", "A"), (second, "reviewer", "B")],
         )
 
-    def test_reassigned_route_cannot_claim_another_agents_report(self):
-        key = self.ask()["request_id"]
-        self.ctx.services.settings["peers"] = [{"agent": "reviewer", "route": "results"}]
-        self.assertIsInstance(plugin.on_report(self.ctx, self.event(key)), plugin.Skip)
-        self.assertFalse(self.db.pending())
-
-    def test_retry_reuses_request_without_allowing_changes(self):
+    def test_uncertain_retry_survives_restart(self):
         self.call.side_effect = TimeoutError()
         result = self.ask()
+        key = result["request_id"]
         self.assertEqual(result["status"], "uncertain")
         first = self.call.call_args
-        key = result["request_id"]
-        self.assertIn("error", self.ask("different", retry_id=key))
+        self.runtime.ledger = plugin.Ledger(self.home)
+        self.assertIn("error", self.ask("changed", retry_id=key))
         self.ctx.session_id = "B"
         self.assertIn("error", self.ask("", retry_id=key))
         self.ctx.session_id = "A"
-        self.assertIn("error", plugin.delegate_async(self.ctx, "reviewer", retry_id=key))
+        self.assertIn(
+            "error", plugin.delegate_async(self.ctx, "reviewer", retry_id=key)
+        )
         self.ask("", retry_id=key)
         self.assertEqual(first, self.call.call_args)
+        self.ctx.services.settings["callback_base_url"] = "https://changed.org"
+        self.assertIn("error", self.ask("", retry_id=key))
         self.assertEqual(self.call.call_count, 2)
+        self.receive(key)
+        self.assertIsNone(self.receive(key))
 
-    def test_unauthorized_peer_or_surface(self):
-        self.assertIn("error", plugin.delegate_async(self.ctx, "https://example.com", "task"))
-        self.ctx.session.platform = "discord"
-        self.assertIn("error", self.ask())
-        self.call.assert_not_called()
-
-    def test_route_and_payload_filtering(self):
+    def test_replay_and_expiry(self):
         key = self.ask()["request_id"]
-        for bad in ({"platform": "other"}, {"user_id": "webhook:another"}):
-            event = self.event(key)
-            event.source_view.update(bad)
-            self.assertIsNone(plugin.on_report(self.ctx, event))
-        for event in [
-            self.event("unknown"),
-            self.event(key, session_id="B"),
-            self.event(key, evidence="x"),
-            self.event(key, outcome="needs_input"),
-            self.event(key, summary="x" * 8200),
-        ]:
-            self.assertIsInstance(plugin.on_report(self.ctx, event), plugin.Skip)
+        with self.db.open() as db:
+            self.assertIsNone(db.execute("SELECT token FROM requests").fetchone()[0])
+        self.receive(key)
+        self.db.finish(key, "delivered")
+        self.assertIsNone(self.receive(key))
+        with self.assertRaises(plugin.ledger.Refusal) as err:
+            self.receive(key, summary="different")
+        self.assertEqual(err.exception.status, 409)
+        with patch.object(time, "time", return_value=time.time() + 86401):
+            with self.assertRaises(plugin.ledger.Refusal) as err:
+                self.receive(key)
+            self.assertEqual(err.exception.status, 401)
+            self.db.expire()
         self.assertEqual(self.db.pending(), [])
-        self.assertFalse(self.spawned)
 
-    def test_report_can_arrive_before_send_returns(self):
-        def early(name, args):
-            plugin.on_report(self.ctx, self.event(args["context_id"]))
-            return f"[{args['agent']} · context {args['context_id']} · working]\nOK"
+    def test_failed_retry_cannot_cancel_a_prior_dispatch(self):
+        self.call.side_effect = plugin.transport.DiscoveryError()
+        self.assertIn("error", self.ask())
+        self.call.side_effect = TimeoutError()
+        key = self.ask()["request_id"]
+        self.call.side_effect = None
+        self.call.return_value = ("rejected", None)
+        self.assertEqual(self.ask("", retry_id=key)["status"], "uncertain")
+        self.receive(key)
+        self.assertEqual(self.db.pending()[0]["id"], key)
+
+    def test_no_credential_in_report(self):
+        key = self.ask()["request_id"]
+        with self.assertRaises(plugin.ledger.Refusal):
+            self.receive(key, summary=self.call.call_args.args[-1])
+        self.assertFalse(self.db.pending())
+
+    def test_protocol_examples(self):
+        import re
+
+        text = Path(__file__).resolve().parents[1].joinpath("PROTOCOL.md").read_text()
+        send, ack, callback = map(
+            json.loads, re.findall(r"```json\n(.*?)\n```", text, re.S)
+        )
+        key = send["params"]["message"]["contextId"]
+        cred = send["params"]["configuration"]["taskPushNotificationConfig"][
+            "authentication"
+        ]["credentials"]
+        self.assertRegex(cred, r"^[A-Za-z0-9_-]{43}$")
+        sent = plugin.transport.request(
+            key,
+            '{"task":"Why did the nightly backup fail?"}',
+            "https://gateway.example.org/a2a/notifications",
+            cred,
+        )
+        self.assertEqual({**sent, "id": send["id"]}, send)
+        self.assertEqual(ack["id"], send["id"])
+        self.assertEqual(
+            plugin.ledger.parse_report(callback)[:2], (key, ack["result"]["task"]["id"])
+        )
+
+    def test_early_report_beats_timeout(self):
+        def early(*args):
+            self.db.receive(args[-1], event(args[2]))
+            raise TimeoutError()
 
         self.call.side_effect = early
-        key = self.ask()["request_id"]
-        plugin.on_report(self.ctx, self.event(key, summary="conflict"))
-        saved = plugin.Ledger(self.home).pending()[0]
-        self.assertEqual(json.loads(saved["report"])["summary"], "done")
-        self.assertEqual(saved["session"], "A")
-        self.assertEqual(len(self.spawned), 1)
+        result = self.ask()
+        self.assertEqual(result["status"], "accepted")
+        self.assertEqual(self.db.pending()[0]["id"], result["request_id"])
 
     def test_follow_up(self):
         key = self.ask()["request_id"]
         self.assertIn("error", self.ask(follow_up_to=key))
-        plugin.on_report(self.ctx, self.event(key, outcome="needs_input", question="Which host?"))
+        self.receive(key, state="TASK_STATE_INPUT_REQUIRED", question="Which host?")
         self.db.finish(key, "delivered")
-        plugin.on_report(self.ctx, self.event(key))
-        self.assertFalse(self.db.pending())
         self.ctx.session_id = "B"
         self.assertIn("error", self.ask(follow_up_to=key))
         self.ctx.session_id = "A"
@@ -211,28 +232,53 @@ class AsyncTests(unittest.TestCase):
             "error",
             plugin.delegate_async(self.ctx, "reviewer", "host A", follow_up_to=key),
         )
-        self.call.assert_called_once()
         result = self.ask("host A", follow_up_to=key)
         self.assertNotEqual(result["request_id"], key)
         self.assertEqual(
-            json.loads(self.call.call_args.args[1]["message"]),
+            json.loads(self.call.call_args.args[3]),
             {"task": "host A", "follow_up_to": key},
         )
+        self.assertNotEqual(
+            self.call.call_args_list[0].args[-1], self.call.call_args.args[-1]
+        )
 
-    def test_rejection(self):
+    def test_rejection_revokes_grant(self):
         self.call.side_effect = None
-        self.call.return_value = "Peer 'researcher' returned an error: invalid request"
+        self.call.return_value = ("rejected", None)
         result = self.ask()
         self.assertEqual(result["status"], "rejected")
-        plugin.on_report(self.ctx, self.event(result["request_id"]))
-        self.assertFalse(self.db.pending())
+        with self.assertRaises(plugin.ledger.Refusal):
+            self.receive(result["request_id"])
+
+    def test_task_identity_and_report_validation(self):
+        self.call.side_effect = None
+        self.call.return_value = ("accepted", "remote-id")
+        key = self.ask()["request_id"]
+        with self.assertRaises(plugin.ledger.Refusal) as err:
+            self.receive(key)
+        self.assertEqual(err.exception.status, 409)
+        for wrong in (
+            {"session_id": "B"},
+            {"summary": "x" * 8200},
+            {"state": "TASK_STATE_INPUT_REQUIRED"},
+            {"question": "why?"},
+            {"evidence": "wrong"},
+            {"state": "TASK_STATE_WORKING"},
+        ):
+            with self.assertRaises(plugin.ledger.Refusal) as err:
+                self.receive(key, task_id="remote-id", **wrong)
+            self.assertEqual(err.exception.status, 400)
+        self.receive(key, task_id="remote-id", state="TASK_STATE_FAILED")
+        self.assertEqual(
+            json.loads(self.db.pending()[0]["report"])["outcome"], "failed"
+        )
 
     @patch.object(delivery, "connect")
     @patch.object(delivery.subprocess, "check_output")
     @patch.object(delivery, "rpc")
     def test_matching_admission_and_replay(self, rpc, attach, connect):
         key = self.ask()["request_id"]
-        plugin.on_report(self.ctx, self.event(key))
+        self.receive(key)
         row = self.db.pending()[0]
         attach.return_value = json.dumps(
             {
@@ -260,3 +306,140 @@ class AsyncTests(unittest.TestCase):
         self.assertEqual(first, rpc.call_args)
         self.assertEqual(first.kwargs["submission_id"], "a2a-async-" + key)
         self.assertTrue(first.kwargs["queued"] and first.kwargs["automatic"])
+
+
+def event(key, task_id=None, state="TASK_STATE_COMPLETED", **data):
+    return json.dumps(
+        {
+            "task": {
+                "id": task_id or key,
+                "contextId": key,
+                "status": {
+                    "state": state,
+                    "message": {
+                        "role": "ROLE_AGENT",
+                        "messageId": "msg-1",
+                        "parts": [
+                            {"data": {"summary": "done", "evidence": [], **data}}
+                        ],
+                    },
+                },
+            }
+        }
+    ).encode()
+
+
+class TransportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_http_round_trip(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        ledger = plugin.Ledger(Path(tmp))
+        accepted = []
+        runtime = SimpleNamespace(ledger=ledger, wake=accepted.append)
+        listener = await self.enterAsyncContext(
+            TestServer(plugin.transport.receiver(runtime))
+        )
+        callback = str(listener.make_url(plugin.transport.PATH))
+        seen = []
+
+        async def card(req):
+            return web.json_response(
+                {
+                    "capabilities": {"pushNotifications": True},
+                    "supportedInterfaces": [
+                        {
+                            "protocolBinding": "JSONRPC",
+                            "protocolVersion": "1.0",
+                            "url": origin + "/a2a",
+                        }
+                    ],
+                }
+            )
+
+        async def rpc(req):
+            msg = await req.json()
+            seen.append((req.headers, msg))
+            key = msg["params"]["message"]["contextId"]
+            return web.json_response(
+                {
+                    "jsonrpc": "2.0",
+                    "id": msg["id"],
+                    "result": {
+                        "task": {
+                            "id": key,
+                            "contextId": key,
+                            "status": {"state": "TASK_STATE_WORKING"},
+                        }
+                    },
+                }
+            )
+
+        app = web.Application()
+        app.router.add_get("/.well-known/agent-card.json", card)
+        app.router.add_post("/a2a", rpc)
+        peer = await self.enterAsyncContext(TestServer(app))
+        origin = str(peer.make_url("/")).rstrip("/")
+        key, message, token = ledger.prepare(
+            "agent", origin, callback, "local-private-chat", "inspect", "", ""
+        )
+        status, remote_id = await asyncio.to_thread(
+            plugin.transport.send, origin, "auth", key, message, callback, token
+        )
+        self.assertEqual((status, remote_id), ("accepted", key))
+        ledger.sent(key, status, remote_id)
+        headers, msg = seen[0]
+        self.assertEqual(headers["Authorization"], "Bearer auth")
+        self.assertEqual(headers["A2A-Version"], "1.0")
+        self.assertEqual(msg["method"], "SendMessage")
+        self.assertNotIn("local-private-chat", json.dumps(msg))
+        self.assertEqual(
+            msg["params"]["configuration"],
+            {
+                "returnImmediately": True,
+                "taskPushNotificationConfig": {
+                    "url": callback,
+                    "authentication": {"scheme": "Bearer", "credentials": token},
+                },
+            },
+        )
+        self.assertNotIn(token, json.dumps(msg["params"]["message"]))
+        async with ClientSession() as client:
+
+            async def post(body, cred=token, ctype="application/a2a+json"):
+                async with client.post(
+                    callback,
+                    headers={"Content-Type": ctype, "Authorization": "Bearer " + cred},
+                    data=body,
+                ) as resp:
+                    return resp.status
+
+            self.assertEqual(await post(event(key), "x" * 43), 401)
+            self.assertEqual(await post(event(key), ctype="application/json"), 415)
+            self.assertEqual(await post(b"x" * 17000), 413)
+            self.assertEqual(await post(b"{"), 400)
+            self.assertEqual(await post(event(key)), 202)
+            self.assertEqual(await post(event(key)), 200)
+            self.assertEqual(await post(event(key, summary="changed")), 409)
+        self.assertEqual(accepted, [key])
+        self.assertEqual(
+            plugin.Ledger(Path(tmp)).pending()[0]["session"], "local-private-chat"
+        )
+
+    async def test_card_security(self):
+        for url, push in (
+            ("https://other.example.org/a2a", True),
+            ("https://agent.example.org/a2a", False),
+        ):
+            with self.assertRaises(ValueError):
+                plugin.transport.endpoint(
+                    "https://agent.example.org",
+                    {
+                        "capabilities": {"pushNotifications": push},
+                        "supportedInterfaces": [
+                            {
+                                "protocolBinding": "JSONRPC",
+                                "protocolVersion": "1.0",
+                                "url": url,
+                            }
+                        ],
+                    },
+                )
