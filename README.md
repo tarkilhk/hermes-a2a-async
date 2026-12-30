@@ -1,4 +1,8 @@
-# Hermes A2A Async
+# Hermes A2A Async (Retired)
+
+> **Retired:** Async A2A remote agent delegation has been merged into [Wing Companion (`wing-hermes-plugin` 0.7.0+)](https://github.com/tarkilhk/wing-hermes-plugin) with multi-profile Host Broker support, custom avatars, Agent Card discovery, and first-class Wing Android & Hermes Desktop UI.
+>
+> This standalone repository is archived and no longer maintained. Disable/remove `a2a-async` before enabling Remote Agents in Wing Companion so port `8644` is free.
 
 Send a task to another agent, keep chatting and receive the reply in the same Hermes conversation. The remote agent uses its normal tools, permissions and approval rules.
 
